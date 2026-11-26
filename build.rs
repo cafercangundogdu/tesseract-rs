@@ -702,25 +702,27 @@ mod build_tesseract {
         fs::create_dir_all(cache_dir).expect("Failed to create cache directory");
         fs::create_dir_all(out_path.parent().unwrap()).expect("Failed to create output directory");
 
-        if cached_path.exists() {
-            println!("Using cached {} library", name);
-            if let Err(e) = fs::copy(&cached_path, &out_path) {
-                // Security software can block this unsigned build script's
-                // file writes even though the installed library is already
-                // valid. Rebuild only when the destination cannot serve as
-                // the cached library (missing or different content).
-                if installed_matches_cache(&cached_path, &out_path) {
+        let restored = cached_path.exists()
+            && match fs::copy(&cached_path, &out_path) {
+                Ok(_) => {
+                    println!("Using cached {} library", name);
+                    true
+                }
+                // Security software can block the copy even when the
+                // installed library already matches the cached archive.
+                Err(e) if installed_matches_cache(&cached_path, &out_path) => {
                     println!(
                         "cargo:warning=Cache copy blocked ({}); using identical installed library",
                         e
                     );
-                } else {
-                    println!("cargo:warning=Failed to copy cached library: {}", e);
-                    // If cache copy fails, rebuild
-                    build_fn();
+                    true
                 }
-            }
-        } else {
+                Err(e) => {
+                    println!("cargo:warning=Failed to copy cached library: {}", e);
+                    false
+                }
+            };
+        if !restored {
             println!("Building {} library", name);
             build_fn();
 
