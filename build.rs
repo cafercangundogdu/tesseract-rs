@@ -248,7 +248,10 @@ mod build_tesseract {
                     .define("LEPTONICA_LIBRARY", &leptonica_lib_dir)
                     .define("CMAKE_PREFIX_PATH", &leptonica_install_dir)
                     .define("CMAKE_INSTALL_PREFIX", &tesseract_install_dir)
-                    .define("TESSDATA_PREFIX", &tessdata_prefix)
+                    // TESSDATA_PREFIX is deliberately not defined. Tesseract
+                    // would compile it in as a fallback data directory, which
+                    // puts an absolute path of the build machine into every
+                    // binary. Callers pass the data path to init() instead.
                     .define("DISABLE_TIFF", "ON")
                     .define("DISABLE_PNG", "ON")
                     .define("DISABLE_JPEG", "ON")
