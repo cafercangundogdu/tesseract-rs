@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-30
+
+### BREAKING CHANGES
+- The bundled build no longer picks the C++ compiler itself. The compiler and
+  its flags come from the `cc` crate, as they do for the C sources, and the
+  C++ runtime to link follows the target. musl targets and builds with
+  `CC=clang` on Linux therefore link libstdc++ instead of libc++. To keep the
+  old behaviour set `CXX=clang++`, `CXXFLAGS=-stdlib=libc++` and
+  `CXXSTDLIB=c++` (#45).
+
+### Added
+- `TESSERACT_RS_CACHE_DIR` sets the directory for the downloaded sources, the
+  compiled libraries and tessdata. It has to be an absolute path (#49).
+- `default_tessdata_dir()` returns the directory the bundled build downloads
+  traineddata into, or `None` when it cannot be determined. It follows
+  `TESSERACT_RS_CACHE_DIR`, and replaces the helper the README asked users to
+  copy (#46).
+- `TESSERACT_RS_SKIP_TESSDATA=1` keeps the build from downloading traineddata.
+  Files that are already in the tessdata directory are still used, so
+  `embed-tessdata` works with languages placed there beforehand (#47).
+- `TESSERACT_RS_LEPTONICA_SRC` and `TESSERACT_RS_TESSERACT_SRC` take the
+  absolute path of a source directory or zip archive. When they are set the
+  build downloads no sources (#48).
+- `CXXSTDLIB` chooses the C++ runtime library to link, for example `stdc++`
+  or `c++` (#45).
+
+### Changed
+- `CXX`, `CXXFLAGS` and the toolchain configured for the target are used for
+  the C++ build. They had no effect before (#45).
+- `MACOSX_DEPLOYMENT_TARGET` is taken into account. The C++ build was pinned
+  to macOS 10.15 before. A value below 10.15 still gets 10.15, with a build
+  warning, because Tesseract needs `std::filesystem` (#51).
+
+### Fixed
+- The build panicked when there was no home directory or it could not be
+  written to, as in Nix builds. It now keeps the cache in cargo's `OUT_DIR`
+  and prints a warning (#49).
+- Cross-compiling the bundled libraries did not work, because the flags for
+  the target never reached the C++ build and platform decisions were made for
+  the host. CI now cross-compiles to `aarch64-unknown-linux-gnu` (#45).
+- Alpine needed clang and libc++ installed only for this crate. The bundled
+  build now works with the distribution's own g++ and libstdc++ (#45).
+
 ## [0.4.3] - 2026-11-29
 
 ### Fixed
