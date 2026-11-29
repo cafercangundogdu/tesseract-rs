@@ -521,7 +521,17 @@ mod build_tesseract {
 
     /// Fetch `<lang>.traineddata` from tessdata_best into the shared tessdata
     /// directory for every language that is not already there.
+    ///
+    /// Does nothing when `TESSERACT_RS_SKIP_TESSDATA` is set. Whatever is in
+    /// the directory already is still used.
     pub(crate) fn download_tessdata<S: AsRef<str>>(project_dir: &Path, languages: &[S]) {
+        println!("cargo:rerun-if-env-changed=TESSERACT_RS_SKIP_TESSDATA");
+        let skip = env::var_os("TESSERACT_RS_SKIP_TESSDATA")
+            .is_some_and(|value| !value.is_empty() && value != "0");
+        if skip {
+            return;
+        }
+
         let tessdata_dir = project_dir.join("tessdata");
         fs::create_dir_all(&tessdata_dir).expect("Failed to create Tessdata directory");
 
@@ -883,6 +893,15 @@ fn generate_embedded_tessdata(languages: &[String]) {
 
     for lang in languages {
         let traineddata_file = tessdata_dir.join(format!("{}.traineddata", lang));
+
+        // download_tessdata() has fetched everything that was missing, unless
+        // it was told not to.
+        if !traineddata_file.exists() {
+            panic!(
+                "{} is missing and TESSERACT_RS_SKIP_TESSDATA keeps the build from downloading it",
+                traineddata_file.display()
+            );
+        }
 
         // Copy the file to OUT_DIR so include_bytes! can find it
         let dest = Path::new(&out_dir).join(format!("{}.traineddata", lang));
