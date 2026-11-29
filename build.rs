@@ -30,6 +30,11 @@ mod build_tesseract {
         "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.2.zip";
     const TESSDATA_BASE_URL: &str = "https://github.com/tesseract-ocr/tessdata_best/raw/main/";
 
+    /// Variables that point the build at sources that are already on disk,
+    /// so that nothing is downloaded.
+    const LEPTONICA_SRC_VAR: &str = "TESSERACT_RS_LEPTONICA_SRC";
+    const TESSERACT_SRC_VAR: &str = "TESSERACT_RS_TESSERACT_SRC";
+
     /// Languages every bundled build downloads into the shared tessdata
     /// directory. Also the default set for the `embed-tessdata` feature.
     pub(crate) const DEFAULT_LANGUAGES: &[&str] = &["eng", "tur"];
@@ -102,7 +107,16 @@ mod build_tesseract {
         // of the key; CARGO_CLEAN forces a rebuild after changing those.
         // Only tessdata stays at the top level, where it is shared.
         let version_dir = custom_out_dir.join("build").join(env!("CARGO_PKG_VERSION"));
-        let out_dir = version_dir.join(target_dir_name());
+
+        // Libraries built from sources the user supplied are kept apart from
+        // the ones built from the bundled versions.
+        let leptonica_src = supplied_source(LEPTONICA_SRC_VAR);
+        let tesseract_src = supplied_source(TESSERACT_SRC_VAR);
+        let mut target_dir = target_dir_name();
+        if leptonica_src.is_some() || tesseract_src.is_some() {
+            target_dir.push_str("-custom-src");
+        }
+        let out_dir = version_dir.join(target_dir);
 
         // Without this cargo would not rerun the build script when the
         // variable is set, and the clean request would be ignored.
@@ -117,25 +131,25 @@ mod build_tesseract {
         let project_dir = custom_out_dir.clone();
         let third_party_dir = version_dir.join("third_party");
 
-        let leptonica_dir = if third_party_dir.join("leptonica").exists() {
-            println!("cargo:warning=Using existing leptonica source");
-            third_party_dir.join("leptonica")
-        } else {
-            fs::create_dir_all(&third_party_dir).expect("Failed to create third_party directory");
-            download_and_extract(&third_party_dir, LEPTONICA_URL, "leptonica")
-        };
+        let cargo_out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"));
 
-        let tesseract_dir = if third_party_dir.join("tesseract").exists() {
-            println!("cargo:warning=Using existing tesseract source");
-            third_party_dir.join("tesseract")
-        } else {
-            fs::create_dir_all(&third_party_dir).expect("Failed to create third_party directory");
-            download_and_extract(&third_party_dir, TESSERACT_URL, "tesseract")
-        };
+        let leptonica_dir = source_dir(
+            "leptonica",
+            leptonica_src.as_deref(),
+            LEPTONICA_URL,
+            &third_party_dir,
+            &cargo_out_dir,
+        );
+        let tesseract_dir = source_dir(
+            "tesseract",
+            tesseract_src.as_deref(),
+            TESSERACT_URL,
+            &third_party_dir,
+            &cargo_out_dir,
+        );
 
         let (cmake_cxx_flags, additional_defines) = get_os_specific_config();
 
-        let cargo_out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"));
         let leptonica_install_dir = out_dir.join("leptonica");
         let leptonica_cache_dir = cache_dir.join("leptonica");
 
@@ -286,9 +300,6 @@ mod build_tesseract {
         );
 
         println!("cargo:rerun-if-changed=build.rs");
-        println!("cargo:rerun-if-changed={}", third_party_dir.display());
-        println!("cargo:rerun-if-changed={}", leptonica_dir.display());
-        println!("cargo:rerun-if-changed={}", tesseract_dir.display());
 
         emit_link_directives(&leptonica_install_dir, &tesseract_install_dir);
 
@@ -439,9 +450,74 @@ mod build_tesseract {
         );
     }
 
+    /// Sources named by `var`: a directory, or a zip archive. `None` when the
+    /// variable is not set.
+    fn supplied_source(var: &str) -> Option<PathBuf> {
+        println!("cargo:rerun-if-env-changed={}", var);
+        let path = env_path(var)?;
+        // As for the cache directory: the build script does not run where
+        // cargo was started, so a relative path would point somewhere else.
+        if !path.is_absolute() {
+            panic!("{} must be an absolute path, got {}", var, path.display());
+        }
+        if !path.exists() {
+            panic!("{} is set to {}, which does not exist", var, path.display());
+        }
+        Some(path)
+    }
+
+    /// The source tree to build `name` from. Supplied sources are used where
+    /// they are, or unpacked into `OUT_DIR` when they are an archive.
+    /// Otherwise the sources come from the cache directory and are
+    /// downloaded on first use.
+    fn source_dir(
+        name: &str,
+        supplied: Option<&Path>,
+        url: &str,
+        third_party_dir: &Path,
+        cargo_out_dir: &Path,
+    ) -> PathBuf {
+        let Some(supplied) = supplied else {
+            let dir = third_party_dir.join(name);
+            if dir.exists() {
+                println!("cargo:warning=Using existing {} source", name);
+            } else {
+                fs::create_dir_all(third_party_dir)
+                    .expect("Failed to create third_party directory");
+                download_and_extract(third_party_dir, url, name);
+            }
+            println!("cargo:rerun-if-changed={}", dir.display());
+            return dir;
+        };
+
+        println!(
+            "cargo:warning=Using {} source from {}",
+            name,
+            supplied.display()
+        );
+        // Watch what the user gave us. The unpacked copy of an archive is
+        // rewritten by every run and would make cargo run this script again
+        // each time.
+        println!("cargo:rerun-if-changed={}", supplied.display());
+        let dir = if supplied.is_dir() {
+            supplied.to_path_buf()
+        } else {
+            let dir = cargo_out_dir.join("src").join(name);
+            extract_archive(supplied, &dir, name);
+            dir
+        };
+        if !dir.join("CMakeLists.txt").exists() {
+            panic!(
+                "{} does not look like the {} sources: no CMakeLists.txt at the top level",
+                supplied.display(),
+                name
+            );
+        }
+        dir
+    }
+
     fn download_and_extract(target_dir: &Path, url: &str, name: &str) -> PathBuf {
         use reqwest::blocking::Client;
-        use zip::ZipArchive;
 
         fs::create_dir_all(target_dir).expect("Failed to create target directory");
 
@@ -472,12 +548,28 @@ mod build_tesseract {
         fs::write(&temp_file, content).expect("Failed to write archive to file");
 
         let extract_dir = target_dir.join(name);
-        if extract_dir.exists() {
-            fs::remove_dir_all(&extract_dir).expect("Failed to remove existing directory");
-        }
-        fs::create_dir_all(&extract_dir).expect("Failed to create extraction directory");
+        extract_archive(&temp_file, &extract_dir, name);
 
-        let mut archive = ZipArchive::new(fs::File::open(&temp_file).unwrap()).unwrap();
+        fs::remove_file(temp_file).expect("Failed to remove temporary zip file");
+
+        extract_dir
+    }
+
+    /// Unpack a zip archive into `extract_dir`, replacing what is there. The
+    /// archive's top-level directory is dropped, as in the archives GitHub
+    /// produces.
+    fn extract_archive(archive_path: &Path, extract_dir: &Path, name: &str) {
+        use zip::ZipArchive;
+
+        if extract_dir.exists() {
+            fs::remove_dir_all(extract_dir).expect("Failed to remove existing directory");
+        }
+        fs::create_dir_all(extract_dir).expect("Failed to create extraction directory");
+
+        let file = fs::File::open(archive_path)
+            .unwrap_or_else(|e| panic!("Failed to open {}: {}", archive_path.display(), e));
+        let mut archive = ZipArchive::new(file)
+            .unwrap_or_else(|e| panic!("{} is not a zip archive: {}", archive_path.display(), e));
 
         // Extract files, ignoring the top-level directory
         for i in 0..archive.len() {
@@ -513,10 +605,6 @@ mod build_tesseract {
                 std::io::copy(&mut file, &mut outfile).unwrap();
             }
         }
-
-        fs::remove_file(temp_file).expect("Failed to remove temporary zip file");
-
-        extract_dir
     }
 
     /// Fetch `<lang>.traineddata` from tessdata_best into the shared tessdata

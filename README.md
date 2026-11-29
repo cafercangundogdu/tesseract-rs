@@ -103,6 +103,7 @@ The following environment variables affect the build and test process:
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
 - `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: `eng,tur`)
+- `TESSERACT_RS_LEPTONICA_SRC`, `TESSERACT_RS_TESSERACT_SRC`: Absolute path of a source directory or zip archive to build from instead of downloading (see [Building without network access](#building-without-network-access))
 - `TESSERACT_RS_SKIP_TESSDATA`: Set to `1` to download no traineddata during the build. With `embed-tessdata` the languages to embed must then already be in the `tessdata` directory
 
 ### Test Variables
@@ -408,6 +409,25 @@ To clean the cache and force a rebuild:
 ```bash
 CARGO_CLEAN=1 cargo build
 ```
+
+### Building without network access
+
+The build downloads the Leptonica and Tesseract sources and the default traineddata files. Each download can be replaced or switched off:
+
+```bash
+TESSERACT_RS_LEPTONICA_SRC=/path/to/leptonica-1.87.0 \
+TESSERACT_RS_TESSERACT_SRC=/path/to/tesseract-5.5.2.zip \
+TESSERACT_RS_SKIP_TESSDATA=1 \
+cargo build
+```
+
+Each source variable takes the absolute path of an unpacked source tree, or of a zip archive with a single top-level directory as GitHub produces them. A directory is used where it is and is not modified.
+
+The bindings are written against Leptonica 1.87.0 and Tesseract 5.5.2. Other versions are not tested and may not build, in particular on Windows, where the build looks for the library names of these versions.
+
+Libraries built from supplied sources are cached separately from the ones built from the downloaded sources. Run a build with `CARGO_CLEAN=1` after changing what the variables point to.
+
+A build that has no writable home directory either can set `TESSERACT_RS_CACHE_DIR`, or leave the cache in cargo's `OUT_DIR` (see [Cache and Data Directories](#cache-and-data-directories)).
 
 ### Static C runtime on Windows
 
