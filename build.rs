@@ -12,9 +12,56 @@
 #[path = "src/cache_dir.rs"]
 mod cache_dir;
 
+/// A `CARGO_CFG_TARGET_*` value, for example `target_cfg("OS")`. These
+/// describe the target, whereas `cfg!` in a build script describes the
+/// machine the script runs on.
+#[cfg(feature = "build-tesseract")]
+fn target_cfg(name: &str) -> String {
+    std::env::var(format!("CARGO_CFG_TARGET_{}", name)).unwrap_or_default()
+}
+
+/// Link the C++ runtime that Tesseract needs.
+///
+/// Follows the `cc` crate: `CXXSTDLIB_<target>` or `CXXSTDLIB` names the
+/// library, and an empty value links none. Without them it is libc++ on
+/// Apple platforms, FreeBSD and OpenBSD, nothing on MSVC and libstdc++
+/// everywhere else.
+#[cfg(feature = "build-tesseract")]
+fn link_cxx_runtime() {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let vars = [
+        format!("CXXSTDLIB_{}", target),
+        format!("CXXSTDLIB_{}", target.replace('-', "_")),
+        "CXXSTDLIB".to_string(),
+    ];
+    for var in &vars {
+        println!("cargo:rerun-if-env-changed={}", var);
+    }
+
+    let runtime = vars
+        .iter()
+        .find_map(|var| std::env::var(var).ok())
+        .unwrap_or_else(|| {
+            let os = target_cfg("OS");
+            if target_cfg("ENV") == "msvc" {
+                String::new()
+            } else if target_cfg("VENDOR") == "apple" || os == "freebsd" || os == "openbsd" {
+                "c++".to_string()
+            } else if os == "android" {
+                "c++_shared".to_string()
+            } else {
+                "stdc++".to_string()
+            }
+        });
+    if !runtime.is_empty() {
+        println!("cargo:rustc-link-lib={}", runtime);
+    }
+}
+
 #[cfg(feature = "build-tesseract")]
 mod build_tesseract {
     use crate::cache_dir::{env_path, user_cache_dir, CACHE_DIR_VAR};
+    use crate::{link_cxx_runtime, target_cfg};
     use cmake::Config;
     use std::env;
     use std::fs;
@@ -148,7 +195,7 @@ mod build_tesseract {
             &cargo_out_dir,
         );
 
-        let (cmake_cxx_flags, additional_defines) = get_os_specific_config();
+        let (cxx_flags, additional_defines) = get_os_specific_config();
 
         let leptonica_install_dir = out_dir.join("leptonica");
         let leptonica_cache_dir = cache_dir.join("leptonica");
@@ -195,12 +242,14 @@ mod build_tesseract {
                     .define("ENABLE_WEBP", "OFF")
                     .define("ENABLE_OPENJPEG", "OFF")
                     .define("ENABLE_GIF", "OFF")
-                    .define("CMAKE_CXX_FLAGS", &cmake_cxx_flags)
                     .define("SW_BUILD", "OFF")
                     .define("HAVE_LIBZ", "0")
                     .define("ENABLE_LTO", "OFF")
                     .define("CMAKE_INSTALL_PREFIX", &leptonica_install_dir);
 
+                for flag in &cxx_flags {
+                    leptonica_config.cxxflag(flag);
+                }
                 for (key, value) in &additional_defines {
                     leptonica_config.define(key, value);
                 }
@@ -217,10 +266,10 @@ mod build_tesseract {
         let tessdata_prefix = project_dir.join("tessdata");
         // Keep recognition images in memory without PNG encoding/decoding.
         // The bitmap fonts for diagnostic captions require TIFF support.
-        let tesseract_cxx_flags = format!(
-            "{}-DTESSERACT_IMAGEDATA_AS_PIX -DTESSERACT_DISABLE_DEBUG_FONTS",
-            cmake_cxx_flags
-        );
+        let tesseract_cxx_flags = [
+            "-DTESSERACT_IMAGEDATA_AS_PIX",
+            "-DTESSERACT_DISABLE_DEBUG_FONTS",
+        ];
 
         build_or_use_cached(
             "tesseract",
@@ -288,9 +337,14 @@ mod build_tesseract {
                     .define("SW_BUILD", "OFF")
                     .define("LEPT_TIFF_RESULT", "FALSE")
                     .define("INSTALL_CONFIGS", "ON")
-                    .define("USE_SYSTEM_ICU", "ON")
-                    .define("CMAKE_CXX_FLAGS", &tesseract_cxx_flags);
+                    .define("USE_SYSTEM_ICU", "ON");
 
+                for flag in &cxx_flags {
+                    tesseract_config.cxxflag(flag);
+                }
+                for flag in tesseract_cxx_flags {
+                    tesseract_config.cxxflag(flag);
+                }
                 for (key, value) in &additional_defines {
                     tesseract_config.define(key, value);
                 }
@@ -317,42 +371,29 @@ mod build_tesseract {
         download_tessdata(&project_dir, DEFAULT_LANGUAGES);
     }
 
-    fn get_os_specific_config() -> (String, Vec<(String, String)>) {
-        let mut cmake_cxx_flags = String::new();
+    /// C++ flags and CMake definitions for the target.
+    ///
+    /// The flags are added to the ones the `cmake` crate takes from `cc`, so
+    /// the compiler and the flags configured for the target (`CXX`,
+    /// `CXXFLAGS`, cross toolchains) stay in effect. Defining
+    /// `CMAKE_CXX_FLAGS` or `CMAKE_CXX_COMPILER` here would replace them.
+    fn get_os_specific_config() -> (Vec<String>, Vec<(String, String)>) {
+        let mut cxx_flags: Vec<String> = Vec::new();
         let mut additional_defines = Vec::new();
 
-        if cfg!(target_os = "macos") {
-            cmake_cxx_flags.push_str("-stdlib=libc++ ");
-            cmake_cxx_flags.push_str("-std=c++17 ");
-            // The deployment target has to be given explicitly. Because
-            // CMAKE_CXX_FLAGS is set below, the cmake crate skips injecting
-            // the cc crate's -mmacosx-version-min into the C++ flags (it only
-            // does so for C/ASM), and Xcode 26+ runners derive a default
-            // below what Tesseract needs (issue #32).
-            // CMAKE_OSX_DEPLOYMENT_TARGET is the authoritative cmake-level
-            // setting; the flag in CMAKE_CXX_FLAGS is redundant but keeps the
-            // two consistent.
+        if target_cfg("OS") == "macos" {
+            cxx_flags.push("-stdlib=libc++".to_string());
+            cxx_flags.push("-std=c++17".to_string());
+            // cc derives -mmacosx-version-min from this variable, for C and
+            // for C++. Without it Xcode 26+ runners end up below what
+            // Tesseract needs (issue #32), so hand it the version we settled
+            // on. CMAKE_OSX_DEPLOYMENT_TARGET is the cmake-level setting and
+            // is kept consistent with it.
             let deployment_target = macos_deployment_target();
-            cmake_cxx_flags.push_str(&format!("-mmacosx-version-min={} ", deployment_target));
+            env::set_var("MACOSX_DEPLOYMENT_TARGET", &deployment_target);
             additional_defines.push(("CMAKE_OSX_DEPLOYMENT_TARGET".to_string(), deployment_target));
-        } else if cfg!(target_os = "linux") {
-            cmake_cxx_flags.push_str("-std=c++17 ");
-            // Check if we're on a system using clang
-            if linux_uses_clang() {
-                cmake_cxx_flags.push_str("-stdlib=libc++ ");
-                additional_defines.push(("CMAKE_CXX_COMPILER".to_string(), "clang++".to_string()));
-            } else {
-                // Assume GCC
-                additional_defines.push(("CMAKE_CXX_COMPILER".to_string(), "g++".to_string()));
-            }
-        } else if cfg!(target_os = "freebsd") {
-            cmake_cxx_flags.push_str("-std=c++17 ");
-            // FreeBSD typically uses clang by default
-            cmake_cxx_flags.push_str("-stdlib=libc++ ");
-            additional_defines.push(("CMAKE_CXX_COMPILER".to_string(), "clang++".to_string()));
-        } else if cfg!(target_os = "windows") {
-            // Windows-specific MSVC flags
-            cmake_cxx_flags.push_str("/EHsc /MP /std:c++17 ");
+        } else if target_cfg("ENV") == "msvc" {
+            cxx_flags.extend(["/EHsc", "/MP", "/std:c++17"].map(String::from));
             // No /MD or /MT here: the runtime is selected through
             // CMAKE_MSVC_RUNTIME_LIBRARY below, and a flag in the per-config
             // variables would override it.
@@ -382,10 +423,12 @@ mod build_tesseract {
                 "CMAKE_POLICY_DEFAULT_CMP0091".to_string(),
                 "NEW".to_string(),
             ));
+        } else {
+            cxx_flags.push("-std=c++17".to_string());
         }
 
         // Common flags and defines for all platforms
-        cmake_cxx_flags.push_str("-DUSE_STD_NAMESPACE ");
+        cxx_flags.push("-DUSE_STD_NAMESPACE".to_string());
         // Leptonica and Tesseract install through GNUInstallDirs, which picks
         // lib64 on Fedora, RHEL and similar distributions. Everything below
         // looks for the libraries in <prefix>/lib, so pin the directory.
@@ -395,7 +438,7 @@ mod build_tesseract {
             "ON".to_string(),
         ));
 
-        (cmake_cxx_flags, additional_defines)
+        (cxx_flags, additional_defines)
     }
 
     /// The oldest macOS the C++ code can target: the first release with
@@ -445,13 +488,6 @@ mod build_tesseract {
         Some((major, minor))
     }
 
-    fn linux_uses_clang() -> bool {
-        cfg!(target_env = "musl")
-            || env::var("CC")
-                .map(|cc| cc.contains("clang"))
-                .unwrap_or(false)
-    }
-
     fn emit_link_directives(leptonica_install_dir: &Path, tesseract_install_dir: &Path) {
         println!(
             "cargo:rustc-link-search=native={}",
@@ -464,27 +500,18 @@ mod build_tesseract {
         );
         println!("cargo:rustc-link-lib=static=tesseract");
 
-        if cfg!(target_os = "macos") {
-            println!("cargo:rustc-link-lib=c++");
-        } else if cfg!(target_os = "linux") {
-            if linux_uses_clang() {
-                println!("cargo:rustc-link-lib=c++");
-            } else {
-                println!("cargo:rustc-link-lib=stdc++");
+        link_cxx_runtime();
+        match target_cfg("OS").as_str() {
+            "linux" => {
+                println!("cargo:rustc-link-lib=pthread");
+                println!("cargo:rustc-link-lib=m");
+                println!("cargo:rustc-link-lib=dl");
             }
-            println!("cargo:rustc-link-lib=pthread");
-            println!("cargo:rustc-link-lib=m");
-            println!("cargo:rustc-link-lib=dl");
-        } else if cfg!(target_os = "freebsd") {
-            println!("cargo:rustc-link-lib=c++");
-            println!("cargo:rustc-link-lib=pthread");
-            println!("cargo:rustc-link-lib=m");
-        } else if cfg!(target_os = "windows") {
-            // Additional linker flags are generally not required for Windows,
-            // as MSVC automatically links the necessary libraries.
-            // However, for some special cases, additions can be made as follows:
-            // println!("cargo:rustc-link-lib=user32");
-            // println!("cargo:rustc-link-lib=gdi32");
+            "freebsd" => {
+                println!("cargo:rustc-link-lib=pthread");
+                println!("cargo:rustc-link-lib=m");
+            }
+            _ => {}
         }
 
         println!(
@@ -751,7 +778,7 @@ mod build_tesseract {
         }
         // Objects built for a newer macOS must not be reused by a build that
         // targets an older one.
-        if cfg!(target_os = "macos") {
+        if target_cfg("OS") == "macos" {
             let deployment_target = macos_deployment_target();
             if deployment_target != MIN_MACOS_DEPLOYMENT_TARGET {
                 name.push_str("-macos");
@@ -793,7 +820,8 @@ mod build_tesseract {
         F: FnOnce(),
     {
         // Expected library name for caching
-        let lib_name = if cfg!(target_os = "windows") {
+        let windows = target_cfg("OS") == "windows";
+        let lib_name = if windows {
             format!("{}.lib", name)
         } else {
             format!("lib{}.a", name)
@@ -803,7 +831,7 @@ mod build_tesseract {
         let out_path = install_dir.join("lib").join(&lib_name);
 
         // For Windows, check multiple possible library names
-        let possible_lib_names: Vec<String> = if cfg!(target_os = "windows") {
+        let possible_lib_names: Vec<String> = if windows {
             match name {
                 // MSVC debug builds append a "d" suffix to the library name, so
                 // list both release and debug variants (see issue #17).
@@ -912,8 +940,6 @@ mod build_tesseract {
 
 #[cfg(feature = "use-system-tesseract")]
 mod system_tesseract {
-    use std::env;
-
     /// Link against a system-installed Tesseract (Homebrew, libtesseract-dev,
     /// etc.) instead of compiling the bundled sources.
     ///
@@ -925,20 +951,8 @@ mod system_tesseract {
             .probe("tesseract")
             .expect("use-system-tesseract requires the Tesseract development library (e.g. `brew install tesseract` or `apt install libtesseract-dev`)");
 
-        if cfg!(target_os = "macos") {
-            println!("cargo:rustc-link-lib=c++");
-        } else if cfg!(target_os = "freebsd") {
-            println!("cargo:rustc-link-lib=c++");
-            println!("cargo:rustc-link-lib=pthread");
-        } else if cfg!(target_os = "linux") {
-            let uses_clang = env::var("CC")
-                .map(|cc| cc.contains("clang"))
-                .unwrap_or(false);
-            if uses_clang || cfg!(target_env = "musl") {
-                println!("cargo:rustc-link-lib=c++");
-            } else {
-                println!("cargo:rustc-link-lib=stdc++");
-            }
+        crate::link_cxx_runtime();
+        if matches!(crate::target_cfg("OS").as_str(), "linux" | "freebsd") {
             println!("cargo:rustc-link-lib=pthread");
         }
     }

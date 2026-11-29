@@ -99,7 +99,8 @@ The following environment variables affect the build and test process:
 
 - `CARGO_CLEAN`: If set, removes the cached build for the current target before building
 - `RUSTC_WRAPPER`: If set to "sccache", enables compiler caching with sccache
-- `CC`: Compiler selection for C code (affects Linux builds)
+- `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`: The C and C++ compilers and extra flags for the bundled build, in the forms the `cc` crate understands (including per-target names such as `CXX_aarch64_unknown_linux_gnu`)
+- `CXXSTDLIB`: The C++ runtime library to link, for example `stdc++` or `c++`. Defaults to libc++ on macOS and FreeBSD and to libstdc++ elsewhere
 - `MACOSX_DEPLOYMENT_TARGET`: The macOS version to build for. Tesseract needs 10.15 or later, so lower values are raised to 10.15 with a build warning
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
 - `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
@@ -410,6 +411,20 @@ To clean the cache and force a rebuild:
 ```bash
 CARGO_CLEAN=1 cargo build
 ```
+
+### Compiler and C++ runtime
+
+The bundled build uses the C and C++ compilers the `cc` crate selects for the target: `CC` and `CXX` when they are set, otherwise the default for the target, including cross compilers such as `aarch64-linux-gnu-g++`. `CFLAGS` and `CXXFLAGS` are passed on.
+
+The C++ runtime that gets linked is libc++ on macOS and FreeBSD and libstdc++ elsewhere, including musl. Set `CXXSTDLIB` to link another one. To build with clang and libc++ on Linux:
+
+```bash
+CC=clang CXX=clang++ CXXFLAGS=-stdlib=libc++ CXXSTDLIB=c++ cargo build
+```
+
+Versions up to 0.4.x chose the compiler themselves: `g++` on Linux, and `clang++` with libc++ on musl or when `CC` contained "clang". If you relied on that, set the variables above.
+
+The compiler is not part of the cache layout. Run a build with `CARGO_CLEAN=1` after changing it.
 
 ### Building without network access
 

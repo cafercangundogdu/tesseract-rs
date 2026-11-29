@@ -220,6 +220,79 @@ jobs:
       env:
         RUSTC_WRAPPER: ""
 
+  # Alpine's own toolchain: musl, g++ and libstdc++, without clang or libc++.
+  alpine:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    steps:
+    - name: Install dependencies
+      run: apk add --no-cache cargo rust cmake g++ make git
+
+    - uses: actions/checkout@v4
+
+    - name: Run tests
+      run: cargo test --verbose
+      env:
+        RUSTC_WRAPPER: ""
+
+  # clang with libc++ on Linux, chosen through the environment.
+  clang-libcxx:
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+      CXXFLAGS: -stdlib=libc++
+      CXXSTDLIB: c++
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake clang libc++-dev libc++abi-dev
+
+    - name: Run tests
+      run: cargo test --verbose
+
+    - name: Check the C++ runtime of a test binary
+      run: |
+        binary=$(find target/debug/deps -maxdepth 1 -type f -executable -name 'test_api-*' | head -n 1)
+        ldd "$binary" | tee "$RUNNER_TEMP/ldd.txt"
+        grep -F 'libc++.so' "$RUNNER_TEMP/ldd.txt"
+        if grep -F 'libstdc++' "$RUNNER_TEMP/ldd.txt"; then
+          exit 1
+        fi
+
+  # Another architecture: the target has to reach the C and C++ builds.
+  cross-aarch64:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-unknown-linux-gnu
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
+    - name: Build
+      run: |
+        cargo build --target aarch64-unknown-linux-gnu --verbose
+        cargo build --target aarch64-unknown-linux-gnu -p tesseract-rs-cli --verbose
+        file target/aarch64-unknown-linux-gnu/debug/tesseract-rs | tee "$RUNNER_TEMP/file.txt"
+        grep -F 'ARM aarch64' "$RUNNER_TEMP/file.txt"
+
   # The cache directory can be set with TESSERACT_RS_CACHE_DIR, the tessdata
   # download can be switched off, and the build has to work without a home
   # directory it can write to.
