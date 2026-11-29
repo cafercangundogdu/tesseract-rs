@@ -110,6 +110,7 @@ mod build_tesseract {
 
         let (cmake_cxx_flags, additional_defines) = get_os_specific_config();
 
+        let cargo_out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"));
         let leptonica_install_dir = out_dir.join("leptonica");
         let leptonica_cache_dir = cache_dir.join("leptonica");
 
@@ -119,6 +120,7 @@ mod build_tesseract {
             &leptonica_install_dir,
             || {
                 let mut leptonica_config = Config::new(&leptonica_dir);
+                leptonica_config.out_dir(cargo_out_dir.join("leptonica"));
                 // Preserve the console suppression previously injected into environ.h.
                 leptonica_config.cflag("-DNO_CONSOLE_IO");
 
@@ -170,6 +172,7 @@ mod build_tesseract {
 
         let leptonica_include_dir = leptonica_install_dir.join("include");
         let leptonica_lib_dir = leptonica_install_dir.join("lib");
+        let tesseract_build_dir = cargo_out_dir.join("tesseract");
         let tesseract_install_dir = out_dir.join("tesseract");
         let tesseract_cache_dir = cache_dir.join("tesseract");
         let tessdata_prefix = project_dir.join("tessdata");
@@ -186,6 +189,7 @@ mod build_tesseract {
             &tesseract_install_dir,
             || {
                 let mut tesseract_config = Config::new(&tesseract_dir);
+                tesseract_config.out_dir(&tesseract_build_dir);
                 // Configure build tools
                 if cfg!(target_os = "windows") {
                     // Use NMake on Windows for better compatibility
@@ -261,17 +265,7 @@ mod build_tesseract {
         println!("cargo:rerun-if-changed={}", leptonica_dir.display());
         println!("cargo:rerun-if-changed={}", tesseract_dir.display());
 
-        println!(
-            "cargo:rustc-link-search=native={}",
-            leptonica_lib_dir.display()
-        );
-        println!(
-            "cargo:rustc-link-search=native={}",
-            tesseract_install_dir.join("lib").display()
-        );
-        // Don't emit link directives here - let build_or_use_cached handle it
-
-        set_os_specific_link_flags();
+        emit_link_directives(&leptonica_install_dir, &tesseract_install_dir);
 
         println!(
             "cargo:warning=Leptonica include dir: {:?}",
@@ -312,11 +306,7 @@ mod build_tesseract {
         } else if cfg!(target_os = "linux") {
             cmake_cxx_flags.push_str("-std=c++17 ");
             // Check if we're on a system using clang
-            if cfg!(target_env = "musl")
-                || env::var("CC")
-                    .map(|cc| cc.contains("clang"))
-                    .unwrap_or(false)
-            {
+            if linux_uses_clang() {
                 cmake_cxx_flags.push_str("-stdlib=libc++ ");
                 additional_defines.push(("CMAKE_CXX_COMPILER".to_string(), "clang++".to_string()));
             } else {
@@ -376,15 +366,29 @@ mod build_tesseract {
         (cmake_cxx_flags, additional_defines)
     }
 
-    fn set_os_specific_link_flags() {
+    fn linux_uses_clang() -> bool {
+        cfg!(target_env = "musl")
+            || env::var("CC")
+                .map(|cc| cc.contains("clang"))
+                .unwrap_or(false)
+    }
+
+    fn emit_link_directives(leptonica_install_dir: &Path, tesseract_install_dir: &Path) {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            leptonica_install_dir.join("lib").display()
+        );
+        println!("cargo:rustc-link-lib=static=leptonica");
+        println!(
+            "cargo:rustc-link-search=native={}",
+            tesseract_install_dir.join("lib").display()
+        );
+        println!("cargo:rustc-link-lib=static=tesseract");
+
         if cfg!(target_os = "macos") {
             println!("cargo:rustc-link-lib=c++");
         } else if cfg!(target_os = "linux") {
-            if cfg!(target_env = "musl")
-                || env::var("CC")
-                    .map(|cc| cc.contains("clang"))
-                    .unwrap_or(false)
-            {
+            if linux_uses_clang() {
                 println!("cargo:rustc-link-lib=c++");
             } else {
                 println!("cargo:rustc-link-lib=stdc++");
@@ -629,15 +633,14 @@ mod build_tesseract {
                 // MSVC debug builds append a "d" suffix to the library name, so
                 // list both release and debug variants (see issue #17).
                 "leptonica" => vec![
-                    "leptonica.lib".to_string(),
                     "libleptonica.lib".to_string(),
                     "leptonica-static.lib".to_string(),
                     "leptonica-1.87.0.lib".to_string(),
                     "leptonica-1.87.0d.lib".to_string(),
                     "leptonicad.lib".to_string(),
+                    "leptonica.lib".to_string(),
                 ],
                 "tesseract" => vec![
-                    "tesseract.lib".to_string(),
                     "libtesseract.lib".to_string(),
                     "tesseract-static.lib".to_string(),
                     "tesseract55.lib".to_string(),
@@ -646,6 +649,7 @@ mod build_tesseract {
                     "tesseract55d.lib".to_string(),
                     "tesseract54d.lib".to_string(),
                     "tesseract53d.lib".to_string(),
+                    "tesseract.lib".to_string(),
                 ],
                 _ => vec![format!("{}.lib", name)],
             }
@@ -656,25 +660,27 @@ mod build_tesseract {
         fs::create_dir_all(cache_dir).expect("Failed to create cache directory");
         fs::create_dir_all(out_path.parent().unwrap()).expect("Failed to create output directory");
 
-        if cached_path.exists() {
-            println!("Using cached {} library", name);
-            if let Err(e) = fs::copy(&cached_path, &out_path) {
-                // Security software can block this unsigned build script's
-                // file writes even though the installed library is already
-                // valid. Rebuild only when the destination cannot serve as
-                // the cached library (missing or different content).
-                if installed_matches_cache(&cached_path, &out_path) {
+        let restored = cached_path.exists()
+            && match fs::copy(&cached_path, &out_path) {
+                Ok(_) => {
+                    println!("Using cached {} library", name);
+                    true
+                }
+                // Security software can block the copy even when the
+                // installed library already matches the cached archive.
+                Err(e) if installed_matches_cache(&cached_path, &out_path) => {
                     println!(
                         "cargo:warning=Cache copy blocked ({}); using identical installed library",
                         e
                     );
-                } else {
-                    println!("cargo:warning=Failed to copy cached library: {}", e);
-                    // If cache copy fails, rebuild
-                    build_fn();
+                    true
                 }
-            }
-        } else {
+                Err(e) => {
+                    println!("cargo:warning=Failed to copy cached library: {}", e);
+                    false
+                }
+            };
+        if !restored {
             println!("Building {} library", name);
             build_fn();
 
@@ -694,8 +700,9 @@ mod build_tesseract {
             }
 
             if let Some(lib_path) = found_lib_path {
-                // Copy to expected location for caching
-                if !out_path.exists() {
+                // Refresh a canonical copy left by an earlier build. Skip
+                // the copy when CMake already installed under that name.
+                if lib_path != out_path {
                     if let Err(e) = fs::copy(&lib_path, &out_path) {
                         println!(
                             "cargo:warning=Failed to copy library to standard location: {}",
@@ -725,17 +732,6 @@ mod build_tesseract {
                 }
             }
         }
-
-        println!(
-            "cargo:rustc-link-search=native={}",
-            install_dir.join("lib").display()
-        );
-
-        // The actual built library (any of possible_lib_names, including the
-        // MSVC debug "d"-suffixed variant) is copied to the generic
-        // "{name}.lib" / "lib{name}.a" above, so a single generic link works
-        // for both debug and release without hardcoding a versioned name.
-        println!("cargo:rustc-link-lib=static={}", name);
     }
 }
 
