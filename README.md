@@ -186,60 +186,19 @@ Test images are located in the `tests/test_images/` directory:
 Here's a basic example of how to use `tesseract-rs`:
 
 ```rust
-use std::path::PathBuf;
 use std::error::Error;
-use tesseract_rs::TesseractAPI;
-
-fn get_default_tessdata_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        let home_dir = std::env::var("HOME").expect("HOME environment variable not set");
-        PathBuf::from(home_dir)
-            .join("Library")
-            .join("Application Support")
-            .join("tesseract-rs")
-            .join("tessdata")
-    } else if cfg!(target_os = "linux") {
-        let home_dir = std::env::var("HOME").expect("HOME environment variable not set");
-        PathBuf::from(home_dir)
-            .join(".tesseract-rs")
-            .join("tessdata")
-    } else if cfg!(target_os = "freebsd") {
-        let home_dir = std::env::var("HOME").expect("HOME environment variable not set");
-        PathBuf::from(home_dir)
-            .join(".tesseract-rs")
-            .join("tessdata")
-    } else if cfg!(target_os = "windows") {
-        PathBuf::from(std::env::var("APPDATA").expect("APPDATA environment variable not set"))
-            .join("tesseract-rs")
-            .join("tessdata")
-    } else {
-        panic!("Unsupported operating system");
-    }
-}
-
-fn get_tessdata_dir() -> PathBuf {
-    match std::env::var("TESSDATA_PREFIX") {
-        Ok(dir) => {
-            let path = PathBuf::from(dir);
-            println!("Using TESSDATA_PREFIX directory: {:?}", path);
-            path
-        }
-        Err(_) => {
-            let default_dir = get_default_tessdata_dir();
-            println!(
-                "TESSDATA_PREFIX not set, using default directory: {:?}",
-                default_dir
-            );
-            default_dir
-        }
-    }
-}
+use std::path::PathBuf;
+use tesseract_rs::{default_tessdata_dir, TesseractAPI};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let api = TesseractAPI::new();
 
-    // Get tessdata directory (uses default location or TESSDATA_PREFIX if set)
-    let tessdata_dir = get_tessdata_dir();
+    // TESSDATA_PREFIX if it is set, otherwise the directory the build
+    // downloaded the traineddata files into.
+    let tessdata_dir = std::env::var_os("TESSDATA_PREFIX")
+        .map(PathBuf::from)
+        .or_else(default_tessdata_dir)
+        .ok_or("no tessdata directory")?;
     api.init(tessdata_dir.to_str().unwrap(), "eng")?;
 
     let width = 24;
@@ -376,13 +335,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 The API provides additional functionality for more complex OCR tasks, including thread-safe operations:
 
 ```rust
-use tesseract_rs::TesseractAPI;
+use tesseract_rs::{default_tessdata_dir, TesseractAPI};
 use std::sync::Arc;
 use std::thread;
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let tessdata_dir = get_tessdata_dir();
+    let tessdata_dir = default_tessdata_dir().ok_or("no tessdata directory")?;
     let api = TesseractAPI::new();
 
     // Initialize the main API
@@ -426,11 +385,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
-}
-
-// Helper function to get tessdata directory
-fn get_tessdata_dir() -> PathBuf {
-    // ... (implementation as shown in basic example)
 }
 
 // Helper function to load test image

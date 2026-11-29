@@ -197,27 +197,16 @@ fn resolve_tessdata() -> Option<PathBuf> {
         }
     }
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    // The bundled build's directory first, then the usual system locations.
+    let mut candidates: Vec<PathBuf> = tesseract_rs::default_tessdata_dir().into_iter().collect();
     if cfg!(target_os = "macos") {
-        if let Ok(home) = env::var("HOME") {
-            candidates.push(
-                PathBuf::from(home).join("Library/Application Support/tesseract-rs/tessdata"),
-            );
-        }
         candidates.push(PathBuf::from("/opt/homebrew/share/tessdata"));
         candidates.push(PathBuf::from("/usr/local/share/tessdata"));
         candidates.push(PathBuf::from("/usr/share/tessdata"));
     } else if cfg!(target_os = "linux") || cfg!(target_os = "freebsd") {
-        if let Ok(home) = env::var("HOME") {
-            candidates.push(PathBuf::from(home).join(".tesseract-rs/tessdata"));
-        }
         candidates.push(PathBuf::from("/usr/share/tessdata"));
         candidates.push(PathBuf::from("/usr/share/tesseract-ocr/5/tessdata"));
         candidates.push(PathBuf::from("/usr/share/tesseract-ocr/4.00/tessdata"));
-    } else if cfg!(target_os = "windows") {
-        if let Ok(appdata) = env::var("APPDATA") {
-            candidates.push(PathBuf::from(appdata).join("tesseract-rs/tessdata"));
-        }
     }
 
     candidates

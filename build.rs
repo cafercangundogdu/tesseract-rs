@@ -7,8 +7,14 @@
     allow(dead_code)
 )]
 
+// Shared with the library, which uses it for `default_tessdata_dir()`.
+#[cfg(feature = "build-tesseract")]
+#[path = "src/cache_dir.rs"]
+mod cache_dir;
+
 #[cfg(feature = "build-tesseract")]
 mod build_tesseract {
+    use crate::cache_dir::{env_path, user_cache_dir, CACHE_DIR_VAR};
     use cmake::Config;
     use std::env;
     use std::fs;
@@ -40,20 +46,22 @@ mod build_tesseract {
     }
 
     fn resolve_cache_dir() -> PathBuf {
-        println!("cargo:rerun-if-env-changed=TESSERACT_RS_CACHE_DIR");
-        if let Some(dir) = env_path("TESSERACT_RS_CACHE_DIR") {
+        println!("cargo:rerun-if-env-changed={}", CACHE_DIR_VAR);
+        if let Some(dir) = env_path(CACHE_DIR_VAR) {
             // The build script runs in the package directory, which for a
             // dependency is inside cargo's registry. A relative path would
             // end up there.
             if !dir.is_absolute() {
                 panic!(
-                    "TESSERACT_RS_CACHE_DIR must be an absolute path, got {}",
+                    "{} must be an absolute path, got {}",
+                    CACHE_DIR_VAR,
                     dir.display()
                 );
             }
             fs::create_dir_all(&dir).unwrap_or_else(|e| {
                 panic!(
-                    "Failed to create TESSERACT_RS_CACHE_DIR {}: {}",
+                    "Failed to create {} {}: {}",
+                    CACHE_DIR_VAR,
                     dir.display(),
                     e
                 )
@@ -74,42 +82,11 @@ mod build_tesseract {
             .unwrap_or_else(|e| panic!("Failed to create {}: {}", dir.display(), e));
         println!(
             "cargo:warning=No usable per-user directory, keeping the build cache in {}. \
-             Set TESSERACT_RS_CACHE_DIR to choose a location.",
-            dir.display()
+             Set {} to choose a location.",
+            dir.display(),
+            CACHE_DIR_VAR
         );
         dir
-    }
-
-    /// The per-user cache directory, or `None` when the environment gives
-    /// nothing to derive it from.
-    fn user_cache_dir() -> Option<PathBuf> {
-        if cfg!(target_os = "macos") {
-            let home = env_path("HOME")
-                .or_else(|| env_path("USER").map(|user| Path::new("/Users").join(user)))?;
-            Some(
-                home.join("Library")
-                    .join("Application Support")
-                    .join("tesseract-rs"),
-            )
-        } else if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            let home = env_path("HOME")
-                .or_else(|| env_path("USER").map(|user| Path::new("/home").join(user)))?;
-            Some(home.join(".tesseract-rs"))
-        } else if cfg!(target_os = "windows") {
-            let roaming = env_path("APPDATA").or_else(|| {
-                env_path("USERPROFILE").map(|profile| profile.join("AppData").join("Roaming"))
-            })?;
-            Some(roaming.join("tesseract-rs"))
-        } else {
-            None
-        }
-    }
-
-    /// An environment variable as a path. Empty counts as unset.
-    fn env_path(name: &str) -> Option<PathBuf> {
-        env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
     }
 
     pub fn build() {
