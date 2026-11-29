@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-11-29
+
+### Fixed
+- The bundled Tesseract was compiled with a fallback tessdata directory of
+  `<cache dir>/tessdata/tessdata/`. That directory never exists, and the
+  absolute path of the build machine's home directory ended up in every binary
+  that links the library. No fallback directory is compiled in any more. Pass
+  the tessdata directory to `init()` or set `TESSDATA_PREFIX` when the program
+  runs, as before (#50).
+- On Windows a rebuild could keep and cache a stale `tesseract.lib` or
+  `leptonica.lib`, because that name was found before the versioned file CMake
+  had just written (#56).
+- When the cached library could not be copied into the build directory, the
+  fallback ran CMake but did not locate, install or cache the result. It now
+  takes the same path as a build without a cache (#56).
+- If that copy is blocked, for example by security software, and the library
+  already in the build directory is identical to the cached one, it is used as
+  it is instead of being rebuilt into the same blocked location (#52).
+- The documentation did not build on docs.rs, because the docs.rs settings
+  named a feature that no longer exists. It has been failing since at least
+  0.2.0 (#60).
+
+### Changed
+- Leptonica and Tesseract are compiled from the sources as downloaded. The
+  build script no longer edits them. Leptonica's console output stays switched
+  off (#57).
+- The README lists the Tesseract diagnostic options whose images have no
+  captions in bundled builds (#57).
+
+### Contributors
+- Fixes by [@Waquo](https://github.com/Waquo) (#56, #57) and
+  [@Phil-Fan](https://github.com/Phil-Fan) (#52).
+
 ## [0.4.2] - 2026-11-26
 
 ### Fixed
