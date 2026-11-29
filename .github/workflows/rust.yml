@@ -266,6 +266,50 @@ jobs:
         grep -F 'keeping the build cache in' "$RUNNER_TEMP/no-home.log"
         test ! -e "$HOME/.tesseract-rs"
 
+  # Sources that are already on disk: Leptonica as a directory, Tesseract as
+  # an archive. The build must not download anything.
+  prefetched-sources:
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential unzip
+
+    - name: Fetch the sources
+      run: |
+        leptonica_url=$(grep -oE 'https://github.com/DanBloomberg/leptonica/archive/[^"]+' build.rs)
+        tesseract_url=$(grep -oE 'https://github.com/tesseract-ocr/tesseract/archive/[^"]+' build.rs)
+        mkdir -p "$RUNNER_TEMP/src/unpacked"
+        curl -fsSL -o "$RUNNER_TEMP/src/leptonica.zip" "$leptonica_url"
+        curl -fsSL -o "$RUNNER_TEMP/src/tesseract.zip" "$tesseract_url"
+        unzip -q "$RUNNER_TEMP/src/leptonica.zip" -d "$RUNNER_TEMP/src/unpacked"
+        mv "$RUNNER_TEMP"/src/unpacked/leptonica-* "$RUNNER_TEMP/src/leptonica"
+
+    - name: Build from the fetched sources
+      run: |
+        set -o pipefail
+        cargo build 2>&1 | tee "$RUNNER_TEMP/build.log"
+        grep -F 'Using leptonica source from' "$RUNNER_TEMP/build.log"
+        grep -F 'Using tesseract source from' "$RUNNER_TEMP/build.log"
+        # cargo prints its own "Downloading crates" lines, so match ours.
+        if grep -E 'Downloading (leptonica|tesseract) from|traineddata downloaded' "$RUNNER_TEMP/build.log"; then
+          exit 1
+        fi
+        test ! -e "$TESSERACT_RS_CACHE_DIR/tessdata"
+      env:
+        TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
+        TESSERACT_RS_LEPTONICA_SRC: ${{ runner.temp }}/src/leptonica
+        TESSERACT_RS_TESSERACT_SRC: ${{ runner.temp }}/src/tesseract.zip
+        TESSERACT_RS_SKIP_TESSDATA: 1
+
   coverage:
     runs-on: ubuntu-latest
     steps:
