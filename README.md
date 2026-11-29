@@ -100,6 +100,7 @@ The following environment variables affect the build and test process:
 - `CARGO_CLEAN`: If set, removes the cached build for the current target before building
 - `RUSTC_WRAPPER`: If set to "sccache", enables compiler caching with sccache
 - `CC`: Compiler selection for C code (affects Linux builds)
+- `MACOSX_DEPLOYMENT_TARGET`: The macOS version to build for. Tesseract needs 10.15 or later, so lower values are raised to 10.15 with a build warning
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
 - `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: `eng,tur`)
