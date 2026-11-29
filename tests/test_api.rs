@@ -1481,3 +1481,22 @@ fn test_get_iterators_error_no_image() {
         "get_iterators() should fail when no image is set"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 99. default_tessdata_dir() — follows the cache directory the build used
+// ---------------------------------------------------------------------------
+#[test]
+fn test_default_tessdata_dir() {
+    let dir = tesseract_rs::default_tessdata_dir().expect("no default tessdata directory");
+    assert!(dir.ends_with("tessdata"));
+
+    if let Some(cache_dir) = std::env::var_os("TESSERACT_RS_CACHE_DIR").filter(|v| !v.is_empty()) {
+        assert_eq!(dir, std::path::Path::new(&cache_dir).join("tessdata"));
+    }
+
+    // Without TESSDATA_PREFIX every other test reads from this directory, so
+    // the build must have put the default languages there.
+    if std::env::var_os("TESSDATA_PREFIX").is_none() {
+        assert!(dir.join("eng.traineddata").exists());
+    }
+}

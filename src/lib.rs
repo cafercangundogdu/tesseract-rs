@@ -16,60 +16,19 @@
 //! Here's a basic example of how to use `tesseract-rs`:
 //!
 //! ```rust
-//! use std::path::PathBuf;
 //! use std::error::Error;
-//! use tesseract_rs::TesseractAPI;
-//!
-//! fn get_default_tessdata_dir() -> PathBuf {
-//!     if cfg!(target_os = "macos") {
-//!         let home_dir = std::env::var("HOME").expect("HOME environment variable not set");
-//!         PathBuf::from(home_dir)
-//!             .join("Library")
-//!             .join("Application Support")
-//!             .join("tesseract-rs")
-//!             .join("tessdata")
-//!     } else if cfg!(target_os = "linux") {
-//!         let home_dir = std::env::var("HOME").expect("HOME environment variable not set");
-//!         PathBuf::from(home_dir)
-//!             .join(".tesseract-rs")
-//!             .join("tessdata")
-//!     } else if cfg!(target_os = "freebsd") {
-//!         let home_dir = std::env::var("HOME").expect("HOME environment variable not set");
-//!         PathBuf::from(home_dir)
-//!             .join(".tesseract-rs")
-//!             .join("tessdata")
-//!     } else if cfg!(target_os = "windows") {
-//!         PathBuf::from(std::env::var("APPDATA").expect("APPDATA environment variable not set"))
-//!             .join("tesseract-rs")
-//!             .join("tessdata")
-//!     } else {
-//!         panic!("Unsupported operating system");
-//!     }
-//! }
-//!
-//! fn get_tessdata_dir() -> PathBuf {
-//!     match std::env::var("TESSDATA_PREFIX") {
-//!         Ok(dir) => {
-//!             let path = PathBuf::from(dir);
-//!             println!("Using TESSDATA_PREFIX directory: {:?}", path);
-//!             path
-//!         }
-//!         Err(_) => {
-//!             let default_dir = get_default_tessdata_dir();
-//!             println!(
-//!                 "TESSDATA_PREFIX not set, using default directory: {:?}",
-//!                 default_dir
-//!             );
-//!             default_dir
-//!         }
-//!     }
-//! }
+//! use std::path::PathBuf;
+//! use tesseract_rs::{default_tessdata_dir, TesseractAPI};
 //!
 //! fn main() -> Result<(), Box<dyn Error>> {
 //!     let api = TesseractAPI::new();
 //!
-//!     // Get tessdata directory (uses default location or TESSDATA_PREFIX if set)
-//!     let tessdata_dir = get_tessdata_dir();
+//!     // TESSDATA_PREFIX if it is set, otherwise the directory the build
+//!     // downloaded the traineddata files into.
+//!     let tessdata_dir = std::env::var_os("TESSDATA_PREFIX")
+//!         .map(PathBuf::from)
+//!         .or_else(default_tessdata_dir)
+//!         .ok_or("no tessdata directory")?;
 //!     api.init(tessdata_dir.to_str().unwrap(), "eng")?;
 //!
 //!     let width = 24;
@@ -145,6 +104,34 @@ pub use enums::{
 };
 mod api;
 pub use api::TesseractAPI;
+mod cache_dir;
+
+/// Directory where the bundled build stores downloaded traineddata files.
+///
+/// It is the `tessdata` directory inside the build cache: the directory named
+/// by `TESSERACT_RS_CACHE_DIR` when that variable is set, otherwise the
+/// per-user default (`~/.tesseract-rs` on Linux and FreeBSD,
+/// `~/Library/Application Support/tesseract-rs` on macOS and
+/// `%APPDATA%\tesseract-rs` on Windows).
+///
+/// Returns `None` when neither is available, for example without `HOME`.
+/// The path is not checked. It does not exist on a machine the crate was not
+/// built on, and it is not where the files are when the build had to keep its
+/// cache in `OUT_DIR`.
+///
+/// ```no_run
+/// use tesseract_rs::{default_tessdata_dir, TesseractAPI};
+///
+/// let tessdata_dir = default_tessdata_dir().expect("no default tessdata directory");
+/// let api = TesseractAPI::new();
+/// api.init(tessdata_dir.to_str().unwrap(), "eng")?;
+/// # Ok::<(), tesseract_rs::TesseractError>(())
+/// ```
+pub fn default_tessdata_dir() -> Option<std::path::PathBuf> {
+    let cache_dir =
+        cache_dir::env_path(cache_dir::CACHE_DIR_VAR).or_else(cache_dir::user_cache_dir)?;
+    Some(cache_dir.join("tessdata"))
+}
 
 #[cfg(feature = "embed-tessdata")]
 mod embedded;
