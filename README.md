@@ -100,7 +100,8 @@ The following environment variables affect the build and test process:
 - `CARGO_CLEAN`: If set, removes the cached build for the current target before building
 - `RUSTC_WRAPPER`: If set to "sccache", enables compiler caching with sccache
 - `CC`: Compiler selection for C code (affects Linux builds)
-- `HOME` (Unix) or `APPDATA` (Windows): Used to determine cache directory location
+- `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
+- `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: `eng,tur`)
 
 ### Test Variables
@@ -115,6 +116,17 @@ The crate uses the following directory structure based on your operating system:
 - Linux: `~/.tesseract-rs`
 - FreeBSD: `~/.tesseract-rs`
 - Windows: `%APPDATA%/tesseract-rs`
+
+Set `TESSERACT_RS_CACHE_DIR` to an absolute path to use another location, for
+example a directory your CI already caches:
+
+```sh
+TESSERACT_RS_CACHE_DIR="$PWD/target/tesseract-rs" cargo build
+```
+
+If the per-user directory cannot be determined or created, as in a sandboxed
+build without a writable home directory, the build keeps everything in cargo's
+`OUT_DIR` and prints a warning. Nothing is shared between builds in that case.
 
 The cache includes:
 

@@ -13,6 +13,7 @@ mod build_tesseract {
     use std::env;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
 
     // Use specific release versions for stability.
     // NOTE: when bumping these, also update the Windows library name variants
@@ -27,45 +28,92 @@ mod build_tesseract {
     /// directory. Also the default set for the `embed-tessdata` feature.
     pub(crate) const DEFAULT_LANGUAGES: &[&str] = &["eng", "tur"];
 
+    /// Where the bundled build keeps what it reuses between runs: the
+    /// downloaded sources, the compiled libraries and tessdata.
+    ///
+    /// `TESSERACT_RS_CACHE_DIR` sets it explicitly. Otherwise it is a per-user
+    /// directory. When that cannot be determined or created, as in a sandbox
+    /// without a writable home directory, everything stays in `OUT_DIR`.
     pub fn get_custom_out_dir() -> PathBuf {
-        if cfg!(target_os = "macos") {
-            let home_dir = env::var("HOME").unwrap_or_else(|_| {
-                env::var("USER")
-                    .map(|user| format!("/Users/{}", user))
-                    .expect("Neither HOME nor USER environment variable set")
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        DIR.get_or_init(resolve_cache_dir).clone()
+    }
+
+    fn resolve_cache_dir() -> PathBuf {
+        println!("cargo:rerun-if-env-changed=TESSERACT_RS_CACHE_DIR");
+        if let Some(dir) = env_path("TESSERACT_RS_CACHE_DIR") {
+            // The build script runs in the package directory, which for a
+            // dependency is inside cargo's registry. A relative path would
+            // end up there.
+            if !dir.is_absolute() {
+                panic!(
+                    "TESSERACT_RS_CACHE_DIR must be an absolute path, got {}",
+                    dir.display()
+                );
+            }
+            fs::create_dir_all(&dir).unwrap_or_else(|e| {
+                panic!(
+                    "Failed to create TESSERACT_RS_CACHE_DIR {}: {}",
+                    dir.display(),
+                    e
+                )
             });
-            PathBuf::from(home_dir)
-                .join("Library")
-                .join("Application Support")
-                .join("tesseract-rs")
-        } else if cfg!(target_os = "linux") {
-            let home_dir = env::var("HOME").unwrap_or_else(|_| {
-                env::var("USER")
-                    .map(|user| format!("/home/{}", user))
-                    .expect("Neither HOME nor USER environment variable set")
-            });
-            PathBuf::from(home_dir).join(".tesseract-rs")
-        } else if cfg!(target_os = "freebsd") {
-            let home_dir = env::var("HOME").unwrap_or_else(|_| {
-                env::var("USER")
-                    .map(|user| format!("/home/{}", user))
-                    .expect("Neither HOME nor USER environment variable set")
-            });
-            PathBuf::from(home_dir).join(".tesseract-rs")
-        } else if cfg!(target_os = "windows") {
-            env::var("APPDATA")
-                .or_else(|_| env::var("USERPROFILE").map(|p| format!("{}\\AppData\\Roaming", p)))
-                .map(PathBuf::from)
-                .expect("Neither APPDATA nor USERPROFILE environment variable set")
-                .join("tesseract-rs")
-        } else {
-            panic!("Unsupported operating system");
+            return dir;
         }
+
+        if let Some(dir) = user_cache_dir() {
+            match fs::create_dir_all(&dir) {
+                Ok(()) => return dir,
+                Err(e) => println!("cargo:warning=Cannot create {}: {}", dir.display(), e),
+            }
+        }
+
+        let dir =
+            PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set")).join("tesseract-rs");
+        fs::create_dir_all(&dir)
+            .unwrap_or_else(|e| panic!("Failed to create {}: {}", dir.display(), e));
+        println!(
+            "cargo:warning=No usable per-user directory, keeping the build cache in {}. \
+             Set TESSERACT_RS_CACHE_DIR to choose a location.",
+            dir.display()
+        );
+        dir
+    }
+
+    /// The per-user cache directory, or `None` when the environment gives
+    /// nothing to derive it from.
+    fn user_cache_dir() -> Option<PathBuf> {
+        if cfg!(target_os = "macos") {
+            let home = env_path("HOME")
+                .or_else(|| env_path("USER").map(|user| Path::new("/Users").join(user)))?;
+            Some(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("tesseract-rs"),
+            )
+        } else if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            let home = env_path("HOME")
+                .or_else(|| env_path("USER").map(|user| Path::new("/home").join(user)))?;
+            Some(home.join(".tesseract-rs"))
+        } else if cfg!(target_os = "windows") {
+            let roaming = env_path("APPDATA").or_else(|| {
+                env_path("USERPROFILE").map(|profile| profile.join("AppData").join("Roaming"))
+            })?;
+            Some(roaming.join("tesseract-rs"))
+        } else {
+            None
+        }
+    }
+
+    /// An environment variable as a path. Empty counts as unset.
+    fn env_path(name: &str) -> Option<PathBuf> {
+        env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
     }
 
     pub fn build() {
         let custom_out_dir = get_custom_out_dir();
-        std::fs::create_dir_all(&custom_out_dir).expect("Failed to create custom out directory");
 
         println!("cargo:warning=custom_out_dir: {:?}", custom_out_dir);
 

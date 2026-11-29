@@ -220,6 +220,42 @@ jobs:
       env:
         RUSTC_WRAPPER: ""
 
+  # The cache directory can be set with TESSERACT_RS_CACHE_DIR, and the build
+  # has to work without a home directory it can write to.
+  cache-dir:
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential
+
+    - name: Run tests with TESSERACT_RS_CACHE_DIR
+      run: |
+        cargo test --verbose
+        test -f "$TESSERACT_RS_CACHE_DIR/tessdata/eng.traineddata"
+        test ! -e "$HOME/.tesseract-rs"
+      env:
+        TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
+        TESSDATA_PREFIX: ${{ runner.temp }}/tesseract-rs-cache/tessdata
+
+    - name: Build without a writable home directory
+      run: |
+        set -o pipefail
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+        env HOME=/nonexistent CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" \
+          cargo build --target-dir "$RUNNER_TEMP/no-home-target" 2>&1 | tee "$RUNNER_TEMP/no-home.log"
+        grep -F 'keeping the build cache in' "$RUNNER_TEMP/no-home.log"
+        test ! -e "$HOME/.tesseract-rs"
+
   coverage:
     runs-on: ubuntu-latest
     steps:
