@@ -260,7 +260,9 @@ jobs:
 
     - name: Check the C++ runtime of a test binary
       run: |
-        binary=$(find target/debug/deps -maxdepth 1 -type f -executable -name 'test_api-*' | head -n 1)
+        # Where cargo puts test binaries inside target/ depends on its version.
+        binary=$(find target/debug -type f -executable -name 'test_api-*' ! -name '*.*' | head -n 1)
+        test -n "$binary"
         ldd "$binary" | tee "$RUNNER_TEMP/ldd.txt"
         grep -F 'libc++.so' "$RUNNER_TEMP/ldd.txt"
         if grep -F 'libstdc++' "$RUNNER_TEMP/ldd.txt"; then
