@@ -55,7 +55,6 @@ members = ["cli"]
 default-members = ["."]
 
 [package.metadata.docs.rs]
-features = ["docs-only"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]

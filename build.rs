@@ -770,6 +770,13 @@ mod system_tesseract {
 }
 
 fn main() {
+    // docs.rs has no network access and only runs rustdoc, which does not
+    // link. Nothing native is needed there.
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+    if std::env::var_os("DOCS_RS").is_some() {
+        return;
+    }
+
     #[cfg(feature = "use-system-tesseract")]
     system_tesseract::link_system_tesseract();
 
