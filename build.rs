@@ -324,21 +324,17 @@ mod build_tesseract {
         if cfg!(target_os = "macos") {
             cmake_cxx_flags.push_str("-stdlib=libc++ ");
             cmake_cxx_flags.push_str("-std=c++17 ");
-            // Pin the deployment target to 10.15, the minimum macOS version
-            // that provides std::filesystem (used by Tesseract 5.x
-            // baseapi.cpp). Because CMAKE_CXX_FLAGS is set explicitly below,
-            // the cmake crate skips injecting the cc crate's
-            // -mmacosx-version-min into the C++ flags (it only does so for
-            // C/ASM). Without an explicit deployment target, Xcode 26+
-            // runners derive a default below 10.15 and the build fails
-            // (issue #32). CMAKE_OSX_DEPLOYMENT_TARGET is the authoritative
-            // cmake-level setting; the flag in CMAKE_CXX_FLAGS is redundant
-            // but keeps the two consistent.
-            cmake_cxx_flags.push_str("-mmacosx-version-min=10.15 ");
-            additional_defines.push((
-                "CMAKE_OSX_DEPLOYMENT_TARGET".to_string(),
-                "10.15".to_string(),
-            ));
+            // The deployment target has to be given explicitly. Because
+            // CMAKE_CXX_FLAGS is set below, the cmake crate skips injecting
+            // the cc crate's -mmacosx-version-min into the C++ flags (it only
+            // does so for C/ASM), and Xcode 26+ runners derive a default
+            // below what Tesseract needs (issue #32).
+            // CMAKE_OSX_DEPLOYMENT_TARGET is the authoritative cmake-level
+            // setting; the flag in CMAKE_CXX_FLAGS is redundant but keeps the
+            // two consistent.
+            let deployment_target = macos_deployment_target();
+            cmake_cxx_flags.push_str(&format!("-mmacosx-version-min={} ", deployment_target));
+            additional_defines.push(("CMAKE_OSX_DEPLOYMENT_TARGET".to_string(), deployment_target));
         } else if cfg!(target_os = "linux") {
             cmake_cxx_flags.push_str("-std=c++17 ");
             // Check if we're on a system using clang
@@ -400,6 +396,53 @@ mod build_tesseract {
         ));
 
         (cmake_cxx_flags, additional_defines)
+    }
+
+    /// The oldest macOS the C++ code can target: the first release with
+    /// `std::filesystem`, which Tesseract 5.x uses.
+    const MIN_MACOS_DEPLOYMENT_TARGET: &str = "10.15";
+
+    /// The macOS version to compile for: `MACOSX_DEPLOYMENT_TARGET` when it
+    /// asks for 10.15 or later, otherwise 10.15.
+    fn macos_deployment_target() -> String {
+        static TARGET: OnceLock<String> = OnceLock::new();
+        TARGET.get_or_init(resolve_macos_deployment_target).clone()
+    }
+
+    fn resolve_macos_deployment_target() -> String {
+        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        let Some(requested) = env::var("MACOSX_DEPLOYMENT_TARGET")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        else {
+            return MIN_MACOS_DEPLOYMENT_TARGET.to_string();
+        };
+
+        let minimum = parse_macos_version(MIN_MACOS_DEPLOYMENT_TARGET);
+        if parse_macos_version(&requested).is_some_and(|version| Some(version) >= minimum) {
+            return requested;
+        }
+
+        // rustc and packaging tools keep the requested value, so the result
+        // claims to run on systems where the C++ code cannot.
+        println!(
+            "cargo:warning=MACOSX_DEPLOYMENT_TARGET is {}, but Tesseract needs macOS {} or later. \
+             The bundled libraries are built for {}.",
+            requested, MIN_MACOS_DEPLOYMENT_TARGET, MIN_MACOS_DEPLOYMENT_TARGET
+        );
+        MIN_MACOS_DEPLOYMENT_TARGET.to_string()
+    }
+
+    /// `major.minor` of a macOS version such as `10.15`, `11` or `13.0.1`.
+    fn parse_macos_version(version: &str) -> Option<(u32, u32)> {
+        let mut parts = version.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = match parts.next() {
+            Some(minor) => minor.parse().ok()?,
+            None => 0,
+        };
+        Some((major, minor))
     }
 
     fn linux_uses_clang() -> bool {
@@ -705,6 +748,15 @@ mod build_tesseract {
         let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
         if msvc && crt_static() {
             name.push_str("-crt-static");
+        }
+        // Objects built for a newer macOS must not be reused by a build that
+        // targets an older one.
+        if cfg!(target_os = "macos") {
+            let deployment_target = macos_deployment_target();
+            if deployment_target != MIN_MACOS_DEPLOYMENT_TARGET {
+                name.push_str("-macos");
+                name.push_str(&deployment_target);
+            }
         }
         name
     }
