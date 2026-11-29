@@ -103,6 +103,7 @@ The following environment variables affect the build and test process:
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
 - `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: `eng,tur`)
+- `TESSERACT_RS_SKIP_TESSDATA`: Set to `1` to download no traineddata during the build. With `embed-tessdata` the languages to embed must then already be in the `tessdata` directory
 
 ### Test Variables
 
@@ -135,6 +136,8 @@ The cache includes:
 - Third-party source code
 
 The training data files are automatically downloaded and placed in the appropriate `tessdata` subdirectory during the build process. You don't need to manually set up the tessdata directory unless you want to use a custom location.
+
+Set `TESSERACT_RS_SKIP_TESSDATA=1` if the build should not download them, for example when it has no network access or the program ships its own traineddata.
 
 The compiled library does not know this location. Pass the tessdata directory to `init()`, or set `TESSDATA_PREFIX` in the environment of the running program.
 
