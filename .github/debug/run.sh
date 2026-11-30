@@ -376,6 +376,18 @@ for phase in ${PHASES:-}; do
             fi
         done
         ;;
+    hang)
+        # Without the change in TesseractAPI::new(), to catch a run that gets
+        # stuck. watch_stuck records where its threads are.
+        which lldb procstat
+        i=0
+        while [ "$i" -lt "$p_arg" ]; do
+            i=$((i + 1))
+            loop "barrier-nofix$tag" 100 plain env TESSERACT_RS_DEBUG_NO_STDIO_LOCK=1 "$storm" barrier_storm
+            loop "storm4-nofix$tag" 150 plain env TESSERACT_RS_DEBUG_NO_STDIO_LOCK=1 "$storm" storm_00 storm_01 storm_02 storm_03
+            loop "barrier16-nofix$tag" 100 plain env STORM_THREADS=16 TESSERACT_RS_DEBUG_NO_STDIO_LOCK=1 "$storm" barrier_storm
+        done
+        ;;
     libthr)
         if build_libthr; then
             i=0
@@ -402,7 +414,7 @@ section "after the loops"
 for stuck_file in "$out"/stuck-*.txt; do
     [ -f "$stuck_file" ] || continue
     echo "--- $stuck_file"
-    head -n 120 "$stuck_file"
+    head -n 260 "$stuck_file"
 done
 dmesg > "$work/dmesg.after"
 diff "$work/dmesg.before" "$work/dmesg.after" && echo "no new kernel messages"

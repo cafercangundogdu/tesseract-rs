@@ -21,13 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - release: "15.1"
-            phases: "fopenrace:60 fixcheck:3 realcheck:2 libthr:2"
+          # A few runs got stuck on this release. This round looks for one.
           - release: "14.5"
-            phases: "fopenrace:60 fixcheck:3 realcheck:2 libthr:3"
-          # The release the jobs ran on while the crate bundled 5.5.2.
-          - release: "14.3"
-            phases: "fopenrace:60 spin:60 lfwarm:2 realcheck:2 versions:3 libthr:3"
+            phases: "hang:5"
     steps:
     - uses: actions/checkout@v7
 
