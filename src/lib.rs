@@ -119,6 +119,11 @@ mod cache_dir;
 /// built on, and it is not where the files are when the build had to keep its
 /// cache in `OUT_DIR`.
 ///
+/// Android has no per-user directory, so there the result is `None` unless
+/// `TESSERACT_RS_CACHE_DIR` is set in the environment of the app. An app
+/// brings its own traineddata: it passes [`TesseractAPI::init`] the directory
+/// it copied the files to, or [`TesseractAPI::init_5`] their contents.
+///
 /// ```no_run
 /// use tesseract_rs::{default_tessdata_dir, TesseractAPI};
 ///

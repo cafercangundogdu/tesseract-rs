@@ -9,7 +9,7 @@
 - Automatic download of Tesseract training data (English and Turkish)
 - High-level Rust API for common OCR tasks
 - Caching of compiled libraries for faster subsequent builds
-- Support for multiple operating systems (Linux, macOS, Windows, FreeBSD)
+- Support for multiple operating systems (Linux, macOS, Windows, FreeBSD, Android)
 - Optional embedded tessdata for single-binary deployment
 
 ## Installation
@@ -162,7 +162,7 @@ The following environment variables affect the build and test process:
 - `CARGO_CLEAN`: If set, removes the cached build for the current target before building
 - `RUSTC_WRAPPER`: If set to "sccache", enables compiler caching with sccache
 - `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`: The C and C++ compilers and extra flags for the bundled build, in the forms the `cc` crate understands (including per-target names such as `CXX_aarch64_unknown_linux_gnu`)
-- `CXXSTDLIB`: The C++ runtime library to link, for example `stdc++` or `c++`. Defaults to libc++ on macOS and FreeBSD and to libstdc++ elsewhere
+- `CXXSTDLIB`: The C++ runtime library to link, for example `stdc++` or `c++`. Defaults to libc++ on macOS and FreeBSD, to `c++_shared` on Android and to libstdc++ elsewhere
 - `MACOSX_DEPLOYMENT_TARGET`: The macOS version to build for. Tesseract needs 10.15 or later, so lower values are raised to 10.15 with a build warning
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
 - `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
@@ -479,7 +479,7 @@ CARGO_CLEAN=1 cargo build
 
 The bundled build uses the C and C++ compilers the `cc` crate selects for the target: `CC` and `CXX` when they are set, otherwise the default for the target, including cross compilers such as `aarch64-linux-gnu-g++`. `CFLAGS` and `CXXFLAGS` are passed on.
 
-The C++ runtime that gets linked is libc++ on macOS and FreeBSD and libstdc++ elsewhere, including musl. Set `CXXSTDLIB` to link another one. To build with clang and libc++ on Linux:
+The C++ runtime that gets linked is libc++ on macOS and FreeBSD and libstdc++ elsewhere, including musl. On Android it is the shared libc++ of the NDK (see [Android](#android)). Set `CXXSTDLIB` to link another one. To build with clang and libc++ on Linux:
 
 ```bash
 CC=clang CXX=clang++ CXXFLAGS=-stdlib=libc++ CXXSTDLIB=c++ cargo build
@@ -517,6 +517,57 @@ On MSVC targets the bundled libraries are compiled against the same C runtime as
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 ```
+
+### Android
+
+`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` and `i686-linux-android` build with the Android NDK. The build takes the NDK and the API level from the C compiler that is configured for the target, so the tools that set up the NDK for Rust need nothing extra:
+
+```bash
+# cargo-ndk
+cargo ndk -t arm64-v8a --platform 24 build --release
+
+# Tauri
+cargo tauri android build
+```
+
+Without such a tool, name the compilers and the linker yourself. The number in the names is the API level:
+
+```bash
+NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang++"
+export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+cargo build --target aarch64-linux-android
+```
+
+Leptonica and Tesseract are compiled through the CMake toolchain file of that NDK, `build/cmake/android.toolchain.cmake`. It selects the NDK's clang, and `CFLAGS` and `CXXFLAGS` are passed on. `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_NDK` and `NDK_HOME` are only read when the compiler is not part of an NDK. If `CMAKE_TOOLCHAIN_FILE` is set, that file is used instead.
+
+Every API level the NDK offers works. Rust itself needs 21 or later. Libraries for different levels are cached separately, for example in `aarch64-linux-android24`.
+
+On a Windows host the libraries are built with Ninja when it is on `PATH`, and with the `make.exe` of the NDK otherwise. Set `CMAKE_GENERATOR` to use another generator.
+
+`use-system-tesseract` is not meant for Android.
+
+#### C++ runtime on Android
+
+The libraries are linked against `libc++_shared.so`, the shared C++ runtime of the NDK, and the app has to contain that file next to your own library. Without it the library does not load: `dlopen failed: library "libc++_shared.so" not found`.
+
+- Tauri adds the file to the app by itself.
+- `cargo ndk` copies it to the output directory when `--link-libcxx-shared` is given.
+- Otherwise copy it from `toolchains/llvm/prebuilt/<host>/sysroot/usr/lib/<triple>/` in the NDK to `jniLibs/<abi>/`.
+
+The shared runtime is the default because the `cc` crate links it for other C++ code in the same library, and because it is the one Android [asks for](https://developer.android.com/ndk/guides/cpp-support#shared_runtimes) when an app has more than one native library.
+
+To link the runtime into your library instead, set `CXXSTDLIB=c++_static`. Nothing has to be shipped then. Android recommends this only when all native code of the app is in a single library. The variable also applies to every other crate that compiles C++ with the `cc` crate, which keeps the library on one runtime.
+
+#### Traineddata on Android
+
+The build downloads traineddata to the machine it runs on, not to the device, and `default_tessdata_dir()` returns `None` on Android. An app brings the files itself:
+
+- With the `embed-tessdata` feature they are compiled into the library, and `init_embedded()` needs no files.
+- Files that ship as assets can be read into memory and passed to `init_5()`.
+- For `init()` the files have to be in a real directory. Assets are entries of the APK and have no path, so copy them to the files directory of the app first and pass that directory.
 
 ## Documentation
 

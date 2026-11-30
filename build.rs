@@ -24,8 +24,8 @@ fn target_cfg(name: &str) -> String {
 ///
 /// Follows the `cc` crate: `CXXSTDLIB_<target>` or `CXXSTDLIB` names the
 /// library, and an empty value links none. Without them it is libc++ on
-/// Apple platforms, FreeBSD and OpenBSD, nothing on MSVC and libstdc++
-/// everywhere else.
+/// Apple platforms, FreeBSD and OpenBSD, the shared libc++ of the NDK on
+/// Android, nothing on MSVC and libstdc++ everywhere else.
 #[cfg(feature = "build-tesseract")]
 fn link_cxx_runtime() {
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -48,6 +48,10 @@ fn link_cxx_runtime() {
             } else if target_cfg("VENDOR") == "apple" || os == "freebsd" || os == "openbsd" {
                 "c++".to_string()
             } else if os == "android" {
+                // What the cc crate links for other C++ code in the same
+                // library, and the runtime that is safe when an app has more
+                // than one native library. The app has to ship
+                // libc++_shared.so.
                 "c++_shared".to_string()
             } else {
                 "stdc++".to_string()
@@ -55,6 +59,11 @@ fn link_cxx_runtime() {
         });
     if !runtime.is_empty() {
         println!("cargo:rustc-link-lib={}", runtime);
+    }
+    // The NDK keeps the ABI library out of libc++_static.a. clang++ adds it
+    // when it links, rustc does not.
+    if runtime == "c++_static" {
+        println!("cargo:rustc-link-lib=c++abi");
     }
 }
 
@@ -66,6 +75,7 @@ mod build_tesseract {
     use std::env;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::OnceLock;
     use std::time::Duration;
 
@@ -196,6 +206,14 @@ mod build_tesseract {
             &cargo_out_dir,
         );
 
+        // CMake keeps the results of its platform checks in the build
+        // directory. On Android they depend on the API level: fmemopen() is
+        // there from 23 on. A build for another level must not find them.
+        let cmake_out_dir = match android() {
+            Some(android) => cargo_out_dir.join(format!("android-{}", android.api_level)),
+            None => cargo_out_dir.clone(),
+        };
+
         let (cxx_flags, additional_defines) = get_os_specific_config();
 
         let leptonica_install_dir = out_dir.join("leptonica");
@@ -207,17 +225,14 @@ mod build_tesseract {
             &leptonica_install_dir,
             || {
                 let mut leptonica_config = Config::new(&leptonica_dir);
-                leptonica_config.out_dir(cargo_out_dir.join("leptonica"));
+                leptonica_config.out_dir(cmake_out_dir.join("leptonica"));
                 // Preserve the console suppression previously injected into environ.h.
                 leptonica_config.cflag("-DNO_CONSOLE_IO");
-
-                // Configure build tools
-                if cfg!(target_os = "windows") {
-                    // Use NMake on Windows for better compatibility
-                    if let Ok(_vs_install_dir) = env::var("VSINSTALLDIR") {
-                        leptonica_config.generator("NMake Makefiles");
-                    }
+                if android().is_some() {
+                    leptonica_config.cflag(ANDROID_NO_DEBUG_INFO);
                 }
+
+                select_generator(&mut leptonica_config);
 
                 // Only use sccache if not in CI
                 if env::var("CI").is_err()
@@ -261,7 +276,7 @@ mod build_tesseract {
 
         let leptonica_include_dir = leptonica_install_dir.join("include");
         let leptonica_lib_dir = leptonica_install_dir.join("lib");
-        let tesseract_build_dir = cargo_out_dir.join("tesseract");
+        let tesseract_build_dir = cmake_out_dir.join("tesseract");
         let tesseract_install_dir = out_dir.join("tesseract");
         let tesseract_cache_dir = cache_dir.join("tesseract");
         let tessdata_prefix = project_dir.join("tessdata");
@@ -279,13 +294,7 @@ mod build_tesseract {
             || {
                 let mut tesseract_config = Config::new(&tesseract_dir);
                 tesseract_config.out_dir(&tesseract_build_dir);
-                // Configure build tools
-                if cfg!(target_os = "windows") {
-                    // Use NMake on Windows for better compatibility
-                    if let Ok(_vs_install_dir) = env::var("VSINSTALLDIR") {
-                        tesseract_config.generator("NMake Makefiles");
-                    }
-                }
+                select_generator(&mut tesseract_config);
 
                 // Only use sccache if not in CI
                 if env::var("CI").is_err()
@@ -348,6 +357,19 @@ mod build_tesseract {
                 }
                 for (key, value) in &additional_defines {
                     tesseract_config.define(key, value);
+                }
+
+                if android().is_some() {
+                    // The NDK toolchain file lets find_package() search only
+                    // below the NDK. Without this root Leptonica is found
+                    // through pkg-config, if that is installed, or not at
+                    // all.
+                    tesseract_config
+                        .define("CMAKE_FIND_ROOT_PATH", cmake_path(&leptonica_install_dir))
+                        .define(
+                            "CpuFeaturesNdkCompat_DIR",
+                            cmake_path(&write_cpu_features_stub(&cargo_out_dir)),
+                        );
                 }
 
                 tesseract_config.build();
@@ -429,6 +451,24 @@ mod build_tesseract {
             ));
         } else {
             cxx_flags.push("-std=c++17".to_string());
+        }
+
+        if let Some(android) = android() {
+            // With these two the cmake crate leaves the compiler to the
+            // toolchain file and passes on only the flags from the
+            // environment.
+            if let Some(ndk) = &android.ndk {
+                additional_defines.push((
+                    "CMAKE_TOOLCHAIN_FILE".to_string(),
+                    cmake_path(&ndk_toolchain_file(ndk)),
+                ));
+            }
+            additional_defines.push(("ANDROID_ABI".to_string(), android_abi().to_string()));
+            additional_defines.push((
+                "ANDROID_PLATFORM".to_string(),
+                format!("android-{}", android.api_level),
+            ));
+            cxx_flags.push(ANDROID_NO_DEBUG_INFO.to_string());
         }
 
         // Common flags and defines for all platforms
@@ -516,6 +556,282 @@ mod build_tesseract {
             None => 0,
         };
         Some((major, minor))
+    }
+
+    /// The NDK toolchain file compiles with `-g` in every build type and
+    /// leaves stripping to the packaging of the app. That makes the two
+    /// libraries about 100 MB per ABI, so switch it off again, as in the
+    /// release builds for the other targets.
+    const ANDROID_NO_DEBUG_INFO: &str = "-g0";
+
+    /// Where the README explains how to set up a build for Android.
+    const ANDROID_SETUP_HINT: &str = "See \"Android\" in the README for the ways to configure \
+         the NDK toolchain.";
+
+    /// What a build for Android takes from the toolchain that is configured
+    /// for the target.
+    struct Android {
+        /// The API level the C compiler compiles for.
+        api_level: u32,
+        /// Root directory of the NDK whose CMake toolchain file is used.
+        /// `None` when the environment names a toolchain file for the
+        /// `cmake` crate, and when the build runs on Android itself.
+        ndk: Option<PathBuf>,
+    }
+
+    /// The Android settings of this build, or `None` for other targets.
+    fn android() -> Option<&'static Android> {
+        static ANDROID: OnceLock<Option<Android>> = OnceLock::new();
+        ANDROID
+            .get_or_init(|| (target_cfg("OS") == "android").then(resolve_android))
+            .as_ref()
+    }
+
+    fn resolve_android() -> Android {
+        let target = env::var("TARGET").expect("TARGET not set");
+        // The compiler the cc crate selects for the target, from
+        // CC_<target>, TARGET_CC or CC. cargo-ndk and Tauri set these, and
+        // the cmake crate takes the flags for the C and C++ builds from the
+        // same place.
+        let compiler = cc::Build::new().get_compiler();
+
+        // There is no minimum to check. Both libraries build for every level
+        // the NDK offers, and below 21 it is Rust's standard library that
+        // does not link.
+        let api_level = android_api_level(&compiler, &target);
+
+        // A toolchain file named in the environment stays in charge, and a
+        // build on Android itself has a native compiler and no NDK.
+        let ndk = if cfg!(target_os = "android") || cmake_env("CMAKE_TOOLCHAIN_FILE").is_some() {
+            None
+        } else {
+            Some(find_ndk(&compiler).unwrap_or_else(|| {
+                panic!(
+                    "Cannot find the Android NDK that {} belongs to. Set ANDROID_NDK_HOME to \
+                     the NDK directory. {}",
+                    compiler.path().display(),
+                    ANDROID_SETUP_HINT
+                )
+            }))
+        };
+
+        Android { api_level, ndk }
+    }
+
+    /// The API level `compiler` compiles for, read from the macro clang
+    /// predefines when the target triple carries one, as in
+    /// `aarch64-linux-android24`. The NDK's `<triple><level>-clang` wrappers
+    /// and cargo-ndk's `--target` flag both end up there.
+    fn android_api_level(compiler: &cc::Tool, target: &str) -> u32 {
+        let source = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"))
+            .join("android_api_level.c");
+        fs::write(&source, "")
+            .unwrap_or_else(|e| panic!("Failed to write {}: {}", source.display(), e));
+
+        let output = compiler
+            .to_command()
+            .arg("-E")
+            .arg("-dM")
+            .arg(&source)
+            .output()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "Cannot run the C compiler for {} ({}): {}. {}",
+                    target,
+                    compiler.path().display(),
+                    e,
+                    ANDROID_SETUP_HINT
+                )
+            });
+        if !output.status.success() {
+            panic!(
+                "The C compiler for {} ({}) failed: {}. {}",
+                target,
+                compiler.path().display(),
+                String::from_utf8_lossy(&output.stderr).trim(),
+                ANDROID_SETUP_HINT
+            );
+        }
+
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("#define __ANDROID_MIN_SDK_VERSION__ "))
+            .and_then(|level| level.trim().parse().ok())
+            .unwrap_or_else(|| {
+                let target_env = target.replace('-', "_");
+                panic!(
+                    "The C compiler for {} ({}) does not say which Android API level it \
+                     compiles for. Use one of the NDK's <triple><level>-clang compilers, or add \
+                     --target=<triple><level> to CFLAGS_{} and CXXFLAGS_{}. {}",
+                    target,
+                    compiler.path().display(),
+                    target_env,
+                    target_env,
+                    ANDROID_SETUP_HINT
+                )
+            })
+    }
+
+    /// Root directory of the NDK: the one `compiler` is part of, otherwise
+    /// the one the environment names.
+    fn find_ndk(compiler: &cc::Tool) -> Option<PathBuf> {
+        fn is_ndk(dir: &Path) -> bool {
+            ndk_toolchain_file(dir).is_file()
+        }
+
+        // The resource directory is inside the installation of the clang
+        // that really runs, also when the compiler is found through PATH or
+        // is one of the wrapper scripts.
+        let from_compiler = compiler
+            .to_command()
+            .arg("-print-resource-dir")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                let resource_dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+                resource_dir
+                    .ancestors()
+                    .find(|dir| is_ndk(dir))
+                    .map(Path::to_path_buf)
+            });
+
+        const NDK_VARS: [&str; 4] = [
+            "ANDROID_NDK_HOME",
+            "ANDROID_NDK_ROOT",
+            "ANDROID_NDK",
+            "NDK_HOME",
+        ];
+        for var in NDK_VARS {
+            println!("cargo:rerun-if-env-changed={}", var);
+        }
+        from_compiler.or_else(|| {
+            NDK_VARS
+                .iter()
+                .filter_map(|var| env_path(var))
+                .find(|dir| is_ndk(dir))
+        })
+    }
+
+    fn ndk_toolchain_file(ndk: &Path) -> PathBuf {
+        ndk.join("build")
+            .join("cmake")
+            .join("android.toolchain.cmake")
+    }
+
+    /// The NDK's name for the ABI of the target.
+    fn android_abi() -> &'static str {
+        match target_cfg("ARCH").as_str() {
+            "aarch64" => "arm64-v8a",
+            "arm" => "armeabi-v7a",
+            "x86" => "x86",
+            "x86_64" => "x86_64",
+            "riscv64" => "riscv64",
+            arch => panic!("No Android ABI is known for the architecture {}", arch),
+        }
+    }
+
+    /// Write a CMake package that stands in for the `ndk_compat` library of
+    /// google/cpu_features and return the directory to find it in.
+    ///
+    /// Tesseract's CMakeLists.txt requires that package on Android. Its
+    /// sources include the header only when `HAVE_ANDROID_GETCPUFAMILY` is
+    /// defined, which the CMake build never does, so an empty target is all
+    /// that is needed.
+    fn write_cpu_features_stub(cargo_out_dir: &Path) -> PathBuf {
+        // Laid out like an installed cpu_features, because Tesseract adds
+        // ../../../include/ndk_compat, seen from the package file, to the
+        // include path.
+        let prefix = cargo_out_dir.join("cpu_features");
+        let config_dir = prefix
+            .join("lib")
+            .join("cmake")
+            .join("CpuFeaturesNdkCompat");
+        let include_dir = prefix.join("include").join("ndk_compat");
+        for dir in [&config_dir, &include_dir] {
+            fs::create_dir_all(dir)
+                .unwrap_or_else(|e| panic!("Failed to create {}: {}", dir.display(), e));
+        }
+        let config = config_dir.join("CpuFeaturesNdkCompatConfig.cmake");
+        fs::write(
+            &config,
+            "if(NOT TARGET CpuFeatures::ndk_compat)\n\
+             \x20 add_library(CpuFeatures::ndk_compat INTERFACE IMPORTED)\n\
+             endif()\n",
+        )
+        .unwrap_or_else(|e| panic!("Failed to write {}: {}", config.display(), e));
+        config_dir
+    }
+
+    /// A variable the `cmake` crate reads from the environment, under the
+    /// names it tries for a cross build.
+    fn cmake_env(name: &str) -> Option<std::ffi::OsString> {
+        let target = env::var("TARGET").unwrap_or_default();
+        let vars = [
+            format!("{}_{}", name, target),
+            format!("{}_{}", name, target.replace('-', "_")),
+            format!("TARGET_{}", name),
+            name.to_string(),
+        ];
+        for var in &vars {
+            println!("cargo:rerun-if-env-changed={}", var);
+        }
+        vars.iter().find_map(env::var_os)
+    }
+
+    /// A path for a CMake definition, with forward slashes. A backslash can
+    /// end up as an escape sequence in the files CMake generates.
+    fn cmake_path(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
+    /// Set the CMake generator where the default of the `cmake` crate does
+    /// not fit. Only Windows hosts need that, and `cfg!` describes the host.
+    fn select_generator(config: &mut Config) {
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+
+        let Some(android) = android() else {
+            // Use NMake on Windows for better compatibility
+            if env::var("VSINSTALLDIR").is_ok() {
+                config.generator("NMake Makefiles");
+            }
+            return;
+        };
+
+        // CMake defaults to Visual Studio here, and that generator does not
+        // get through the configuration for Android. A generator named in
+        // the environment stays.
+        if cmake_env("CMAKE_GENERATOR").is_some() {
+            return;
+        }
+        let ninja = Command::new("ninja")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        let ndk_make = android
+            .ndk
+            .as_ref()
+            .map(|ndk| {
+                ndk.join("prebuilt")
+                    .join("windows-x86_64")
+                    .join("bin")
+                    .join("make.exe")
+            })
+            .filter(|make| make.is_file());
+        if ninja {
+            config.generator("Ninja");
+        } else if let Some(make) = ndk_make {
+            config
+                .generator("MinGW Makefiles")
+                .define("CMAKE_MAKE_PROGRAM", cmake_path(&make));
+        } else {
+            panic!(
+                "Building for Android on Windows needs Ninja on PATH, or a generator named in \
+                 CMAKE_GENERATOR"
+            );
+        }
     }
 
     fn emit_link_directives(leptonica_install_dir: &Path, tesseract_install_dir: &Path) {
@@ -883,6 +1199,11 @@ mod build_tesseract {
                 name.push_str("-macos");
                 name.push_str(&deployment_target);
             }
+        }
+        // The same holds for Android API levels. The NDK names its
+        // compilers this way too: aarch64-linux-android24.
+        if let Some(android) = android() {
+            name.push_str(&android.api_level.to_string());
         }
         name
     }
