@@ -295,6 +295,131 @@ jobs:
         file target/aarch64-unknown-linux-gnu/debug/tesseract-rs | tee "$RUNNER_TEMP/file.txt"
         grep -F 'ARM aarch64' "$RUNNER_TEMP/file.txt"
 
+  # Intel macOS built on Apple silicon, which is how release pipelines usually
+  # produce that target. The tests run under Rosetta.
+  cross-macos-x86_64:
+    runs-on: macos-latest
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-apple-darwin
+
+    - name: Make sure Rosetta is there
+      run: arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+
+    - name: Run tests
+      run: cargo test --target x86_64-apple-darwin --verbose
+
+    - name: Check the architecture of the built library
+      run: |
+        lib=$(find "$HOME/Library/Application Support/tesseract-rs/build" -path '*/x86_64-apple-darwin/tesseract/lib/libtesseract.a' | head -n 1)
+        test -n "$lib"
+        lipo -info "$lib" | tee "$RUNNER_TEMP/lipo.txt"
+        grep -F 'x86_64' "$RUNNER_TEMP/lipo.txt"
+
+  # The rustup musl target inside Alpine, the setup behind most musl wheels
+  # and Node addons. `static` is the target's default. The other two link the
+  # C library dynamically, and `libcxx` picks clang with libc++ through the
+  # environment, which is what the crate did by itself on musl before 0.5.0.
+  musl-rustup:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [static, dynamic, libcxx]
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - name: Install dependencies
+      run: apk add --no-cache build-base cmake git curl
+
+    - name: Choose clang and libc++
+      if: matrix.variant == 'libcxx'
+      run: |
+        apk add --no-cache clang libc++-dev llvm-libunwind-dev
+        {
+          echo "CXX=clang++"
+          echo "CXXFLAGS=-stdlib=libc++"
+          echo "CXXSTDLIB=c++"
+        } >> "$GITHUB_ENV"
+
+    - name: Link the C library dynamically
+      if: matrix.variant != 'static'
+      run: echo "RUSTFLAGS=-C target-feature=-crt-static" >> "$GITHUB_ENV"
+
+    - name: Install Rust toolchain
+      run: |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - uses: actions/checkout@v4
+
+    # With --target the flags above apply to the crate and not to build
+    # scripts, as in a cross build.
+    - name: Run tests
+      run: cargo test --target x86_64-unknown-linux-musl --verbose
+
+    - name: Check the C++ runtime of a test binary
+      env:
+        VARIANT: ${{ matrix.variant }}
+      run: |
+        binary=$(find target/x86_64-unknown-linux-musl/debug -type f -name 'test_api-*' ! -name '*.*' | head -n 1)
+        test -n "$binary"
+        # ldd fails on a static binary.
+        ldd "$binary" > ldd.txt 2>&1 || true
+        cat ldd.txt
+        expect() {
+          if ! grep -q -F "$1" ldd.txt; then echo "missing $1"; exit 1; fi
+        }
+        reject() {
+          if grep -q -F "$1" ldd.txt; then echo "unexpected $1"; exit 1; fi
+        }
+        case "$VARIANT" in
+          static)  reject 'libstdc++'; reject 'libc++' ;;
+          dynamic) expect 'libstdc++.so'; reject 'libc++.so' ;;
+          libcxx)  expect 'libc++.so'; reject 'libstdc++' ;;
+        esac
+
+  # The ARM runners, natively.
+  arm:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-11-arm]
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Install dependencies (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential
+
+    - name: Fix Windows linking (Rename Git's link.exe)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $gitLinkPath = "C:\Program Files\Git\usr\bin\link.exe"
+        if (Test-Path $gitLinkPath) {
+          Rename-Item $gitLinkPath -NewName "link_git.exe" -Force
+          echo "Renamed Git's link.exe to link_git.exe"
+        }
+
+    - name: Run tests
+      run: cargo test --verbose
+
   # The cache directory can be set with TESSERACT_RS_CACHE_DIR, the tessdata
   # download can be switched off, and the build has to work without a home
   # directory it can write to.
