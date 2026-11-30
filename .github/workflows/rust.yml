@@ -1,14 +1,18 @@
 name: Rust
 on:
   push:
-    branches: [ "master" ]
+    branches: [ "master", "release-*" ]
   pull_request:
-    branches: [ "master" ]
+    branches: [ "master", "release-*" ]
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   CARGO_INCREMENTAL: 0  # Disable incremental compilation for CI
+  # .cargo/config.toml sets sccache as the rustc wrapper, and the runners do
+  # not have it. Set here and not only on the steps that build, because the
+  # Rust cache action runs cargo when it saves the cache at the end of a job.
+  RUSTC_WRAPPER: ""
 
 permissions:
   contents: read
