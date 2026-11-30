@@ -395,6 +395,15 @@ mod build_tesseract {
             additional_defines.push(("CMAKE_OSX_DEPLOYMENT_TARGET".to_string(), deployment_target));
         } else if target_cfg("ENV") == "msvc" {
             cxx_flags.extend(["/EHsc", "/MP", "/std:c++17"].map(String::from));
+            // Tesseract 5.5.5 does not compile its NEON sources for "ARM64",
+            // the processor name CMake reports on Windows, but simddetect.cpp
+            // selects the NEON functions whenever the compiler defines
+            // __ARM_ARCH_ISA_A64, which MSVC does. Linking then fails with
+            // unresolved externals. Without the macro the generic code is
+            // used, as it was with 5.5.2.
+            if target_cfg("ARCH") == "aarch64" {
+                cxx_flags.push("/U__ARM_ARCH_ISA_A64".to_string());
+            }
             // No /MD or /MT here: the runtime is selected through
             // CMAKE_MSVC_RUNTIME_LIBRARY below, and a flag in the per-config
             // variables would override it.
