@@ -487,6 +487,68 @@ jobs:
         cargo build --target aarch64-pc-windows-msvc --verbose
         cargo build --target aarch64-pc-windows-msvc -p tesseract-rs-cli --verbose
 
+  # use-system-tesseract with the Tesseract of the system's package manager,
+  # found through pkg-config.
+  system-packages:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy
+
+    - name: Install Tesseract (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential pkg-config libtesseract-dev libleptonica-dev
+
+    - name: Install Tesseract (macOS)
+      if: runner.os == 'macOS'
+      run: brew install tesseract pkgconf
+
+    # System mode downloads no traineddata. The tests read eng and tur from
+    # TESSDATA_PREFIX.
+    - name: Fetch traineddata
+      run: |
+        mkdir -p "$RUNNER_TEMP/tessdata"
+        for lang in eng tur; do
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tessdata/$lang.traineddata" \
+            "https://github.com/tesseract-ocr/tessdata_best/raw/main/$lang.traineddata"
+        done
+        echo "TESSDATA_PREFIX=$RUNNER_TEMP/tessdata" >> "$GITHUB_ENV"
+
+    # The lint job has no Tesseract to link against, so this configuration is
+    # linted here.
+    - name: Run clippy
+      run: |
+        cargo clippy --all-targets --no-default-features --features use-system-tesseract -- -D warnings
+        cargo clippy -p tesseract-rs-cli --no-default-features --features use-system-tesseract -- -D warnings
+
+    - name: Run tests
+      run: |
+        pkg-config --modversion tesseract
+        cargo test --no-default-features --features use-system-tesseract --verbose
+
+    - name: Check that a test binary loads the system library
+      run: |
+        binary=$(find target/debug -type f -perm -u+x -name 'test_api-*' ! -name '*.*' | head -n 1)
+        test -n "$binary"
+        if [ "$RUNNER_OS" = macOS ]; then
+          otool -L "$binary" | tee "$RUNNER_TEMP/libraries.txt"
+        else
+          ldd "$binary" | tee "$RUNNER_TEMP/libraries.txt"
+        fi
+        grep -F 'libtesseract' "$RUNNER_TEMP/libraries.txt"
+
   # The cache directory can be set with TESSERACT_RS_CACHE_DIR, the tessdata
   # download can be switched off, and the build has to work without a home
   # directory it can write to.
