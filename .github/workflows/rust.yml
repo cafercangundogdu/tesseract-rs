@@ -422,16 +422,37 @@ jobs:
           echo "Renamed Git's link.exe to link_git.exe"
         }
 
-    # Temporary, removed before this branch is merged.
-    - name: Diagnose the NEON link failure
-      if: runner.os == 'Windows'
-      continue-on-error: true
-      timeout-minutes: 20
-      shell: pwsh
-      run: .github/scripts/diag-arm64-neon.ps1
-
     - name: Run tests
       run: cargo test --verbose
+
+  # Windows ARM64 built on an x64 runner, which is how release pipelines
+  # usually produce that target. The result cannot run here, so this only
+  # builds and links.
+  cross-windows-aarch64:
+    runs-on: windows-latest
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-pc-windows-msvc
+
+    - name: Fix Windows linking (Rename Git's link.exe)
+      shell: pwsh
+      run: |
+        $gitLinkPath = "C:\Program Files\Git\usr\bin\link.exe"
+        if (Test-Path $gitLinkPath) {
+          Rename-Item $gitLinkPath -NewName "link_git.exe" -Force
+          echo "Renamed Git's link.exe to link_git.exe"
+        }
+
+    - name: Build
+      run: |
+        cargo build --target aarch64-pc-windows-msvc --verbose
+        cargo build --target aarch64-pc-windows-msvc -p tesseract-rs-cli --verbose
 
   # The cache directory can be set with TESSERACT_RS_CACHE_DIR, the tessdata
   # download can be switched off, and the build has to work without a home
