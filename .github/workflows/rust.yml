@@ -678,6 +678,252 @@ jobs:
         fi
         grep -F 'libtesseract' "$RUNNER_TEMP/libraries.txt"
 
+  # Android with the NDK of the runner image. The compilers and the linker are
+  # named by hand, as in the README. The build has to take the NDK and the API
+  # level from them.
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+        - aarch64-linux-android
+        - armv7-linux-androideabi
+        - x86_64-linux-android
+        - i686-linux-android
+    env:
+      TARGET: ${{ matrix.target }}
+      API_LEVEL: 24
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ matrix.target }}
+
+    - name: Point cc and cargo at the NDK
+      run: |
+        bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        # The NDK calls the 32-bit ARM compilers armv7a-linux-androideabi.
+        clang="$bin/${TARGET/#armv7-/armv7a-}$API_LEVEL-clang"
+        name=$(echo "$TARGET" | tr - _)
+        {
+          echo "NDK_BIN=$bin"
+          echo "CC_$name=$clang"
+          echo "CXX_$name=$clang++"
+          echo "AR_$name=$bin/llvm-ar"
+          echo "CARGO_TARGET_$(echo "$name" | tr '[:lower:]' '[:upper:]')_LINKER=$clang"
+        } >> "$GITHUB_ENV"
+
+    - name: Build
+      run: |
+        cargo build --target "$TARGET" --verbose
+        cargo build --target "$TARGET" -p tesseract-rs-cli --verbose
+
+    - name: Check the linked binary
+      run: |
+        "$NDK_BIN/llvm-readelf" -h -d -n "target/$TARGET/debug/tesseract-rs" | tee "$RUNNER_TEMP/readelf.txt"
+        case "$TARGET" in
+          aarch64-*) machine='AArch64' ;;
+          armv7-*)   machine='ARM' ;;
+          x86_64-*)  machine='X86-64' ;;
+          i686-*)    machine='Intel 80386' ;;
+        esac
+        grep -E "Machine: .*$machine\$" "$RUNNER_TEMP/readelf.txt"
+        grep -F 'libc++_shared.so' "$RUNNER_TEMP/readelf.txt"
+        # .note.android.ident starts with the API level.
+        grep -F "description data: $(printf '%02x' "$API_LEVEL") 00 00 00" "$RUNNER_TEMP/readelf.txt"
+
+  # Android through cargo-ndk, with the newest NDK of the image instead of the
+  # one ANDROID_NDK_HOME names, the static C++ runtime and the traineddata
+  # inside the binary.
+  android-cargo-ndk:
+    runs-on: ubuntu-latest
+    env:
+      CXXSTDLIB: c++_static
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+
+    - name: Install cargo-ndk
+      run: cargo install cargo-ndk --locked
+
+    - name: Build
+      run: |
+        export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+        cargo ndk -t arm64-v8a --platform 26 build --features embed-tessdata --example embedded_example --verbose
+
+    - name: Check the linked binary
+      run: |
+        readelf="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+        "$readelf" -h -d -n target/aarch64-linux-android/debug/examples/embedded_example | tee "$RUNNER_TEMP/readelf.txt"
+        grep -F 'AArch64' "$RUNNER_TEMP/readelf.txt"
+        grep -F 'description data: 1a 00 00 00' "$RUNNER_TEMP/readelf.txt"
+        if grep -F 'libc++' "$RUNNER_TEMP/readelf.txt"; then
+          exit 1
+        fi
+
+  # The tests in an Android emulator. cargo starts every test binary through
+  # a runner that copies it to the emulator with adb.
+  #
+  # The tests find their images through CARGO_MANIFEST_DIR, a path that is
+  # compiled in, or relative to the directory cargo starts them in. adb may
+  # write to /data/local/tmp on the device, so the build runs in a copy of the
+  # checkout at that place and the images go to the same path on the device.
+  android-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lowest level Rust supports, and a current one. Each is both the
+        # level the code is built for and the version of the emulator.
+        api-level: [21, 34]
+    env:
+      API_LEVEL: ${{ matrix.api-level }}
+      TESSERACT_RS_CACHE_DIR: /data/local/tmp/tesseract-rs-cache
+      DEVICE_DIR: /data/local/tmp/tesseract-rs-run
+      RUSTC_WRAPPER: ""
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-linux-android
+
+    - name: Copy the checkout to /data/local/tmp
+      run: |
+        sudo mkdir -p /data/local/tmp
+        sudo chown "$USER" /data/local/tmp
+        cp -R "$GITHUB_WORKSPACE" /data/local/tmp/tesseract-rs
+
+    - name: Point cc and cargo at the NDK
+      run: |
+        toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+        {
+          echo "CC_x86_64_linux_android=$toolchain/bin/x86_64-linux-android$API_LEVEL-clang"
+          echo "CXX_x86_64_linux_android=$toolchain/bin/x86_64-linux-android$API_LEVEL-clang++"
+          echo "AR_x86_64_linux_android=$toolchain/bin/llvm-ar"
+          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$toolchain/bin/x86_64-linux-android$API_LEVEL-clang"
+          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_RUNNER=sh $GITHUB_WORKSPACE/.github/scripts/android-test-runner.sh"
+          echo "LIBCXX_SHARED=$toolchain/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so"
+        } >> "$GITHUB_ENV"
+
+    # Before the emulator starts, so that it is not running during the build.
+    - name: Build the tests
+      working-directory: /data/local/tmp/tesseract-rs
+      run: cargo test --target x86_64-linux-android --no-run --verbose
+
+    - name: Enable KVM
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+
+    - name: Run the tests in the emulator
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: ${{ matrix.api-level }}
+        arch: x86_64
+        target: default
+        disable-animations: true
+        emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+        working-directory: /data/local/tmp/tesseract-rs
+        script: |
+          adb shell mkdir -p "$DEVICE_DIR/tmp" "$TESSERACT_RS_CACHE_DIR" /data/local/tmp/tesseract-rs/tests
+          adb push "$LIBCXX_SHARED" "$DEVICE_DIR/"
+          adb push "$TESSERACT_RS_CACHE_DIR/tessdata" "$TESSERACT_RS_CACHE_DIR/"
+          adb push tests/test_images /data/local/tmp/tesseract-rs/tests/
+          cargo test --target x86_64-linux-android --no-fail-fast --verbose
+
+  # A Windows host that builds for Android. CMake defaults to the Visual
+  # Studio generator there, which does not configure for Android. The build
+  # picks Ninja, or the make of the NDK when Ninja is not installed.
+  #
+  # The Ninja variant runs in the MSVC developer environment, where the build
+  # selects NMake for Windows targets.
+  android-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        generator: [ninja, ndk-make]
+    env:
+      RUSTC_WRAPPER: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+
+    - name: Setup MSVC environment
+      if: matrix.generator == 'ninja'
+      uses: ilammy/msvc-dev-cmd@v1
+
+    # In that environment rustc takes link.exe from PATH for the build
+    # scripts, and in bash Git's link.exe comes first.
+    - name: Fix Windows linking (Rename Git's link.exe)
+      if: matrix.generator == 'ninja'
+      shell: pwsh
+      run: |
+        $gitLinkPath = "C:\Program Files\Git\usr\bin\link.exe"
+        if (Test-Path $gitLinkPath) {
+          Rename-Item $gitLinkPath -NewName "link_git.exe" -Force
+          echo "Renamed Git's link.exe to link_git.exe"
+        }
+
+    - name: Point cc and cargo at the NDK
+      run: |
+        bin="$(cygpath -m "$ANDROID_NDK_HOME")/toolchains/llvm/prebuilt/windows-x86_64/bin"
+        {
+          echo "NDK_BIN=$bin"
+          echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang.cmd"
+          echo "CXX_aarch64_linux_android=$bin/aarch64-linux-android24-clang++.cmd"
+          echo "AR_aarch64_linux_android=$bin/llvm-ar.exe"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android24-clang.cmd"
+        } >> "$GITHUB_ENV"
+
+    - name: Take Ninja off PATH
+      if: matrix.generator == 'ndk-make'
+      run: |
+        while ninja=$(command -v ninja); do
+          rm "$ninja"
+        done
+
+    - name: Build
+      run: |
+        cargo build --target aarch64-linux-android --verbose
+        cargo build --target aarch64-linux-android -p tesseract-rs-cli --verbose
+
+    - name: Check the generator that was used
+      run: |
+        build=$(find target/aarch64-linux-android/debug/build -type d -path '*/tesseract/build' | head -n 1)
+        test -n "$build"
+        ls "$build"
+        case "${{ matrix.generator }}" in
+          ninja)    test -f "$build/build.ninja" ;;
+          ndk-make) test -f "$build/Makefile" && test ! -e "$build/build.ninja" ;;
+        esac
+
+    - name: Check the linked binary
+      run: |
+        "$NDK_BIN/llvm-readelf" -h -d -n target/aarch64-linux-android/debug/tesseract-rs | tee "$RUNNER_TEMP/readelf.txt"
+        grep -F 'AArch64' "$RUNNER_TEMP/readelf.txt"
+        grep -F 'libc++_shared.so' "$RUNNER_TEMP/readelf.txt"
+
   # The cache directory can be set with TESSERACT_RS_CACHE_DIR, the tessdata
   # download can be switched off, and the build has to work without a home
   # directory it can write to.
