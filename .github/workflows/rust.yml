@@ -1006,7 +1006,8 @@ jobs:
         test ! -e "$HOME/.tesseract-rs"
 
   # Sources that are already on disk: Leptonica as a directory, Tesseract as
-  # an archive. The build must not download anything.
+  # an archive. The build must not download anything, and it also has to work
+  # when the `download` feature is left out.
   prefetched-sources:
     runs-on: ubuntu-latest
     env:
@@ -1063,6 +1064,45 @@ jobs:
         TESSERACT_RS_LEPTONICA_SRC: ${{ runner.temp }}/src/leptonica
         TESSERACT_RS_TESSERACT_SRC: ${{ runner.temp }}/src/tesseract.zip
         TESSERACT_RS_SKIP_TESSDATA: 1
+
+    # From here on without the `download` feature, which keeps the HTTP
+    # client out of the build script. Such a build cannot fetch anything, so
+    # it has to say what is missing: first the sources, then the traineddata.
+    - name: Build without the download feature and without the files
+      run: |
+        if cargo tree --no-default-features --features bundled -e no-dev | grep -E 'reqwest|sha2'; then
+          exit 1
+        fi
+        if cargo build --no-default-features --features bundled 2> "$RUNNER_TEMP/no-sources.log"; then
+          exit 1
+        fi
+        grep -F 'sources are not on disk' "$RUNNER_TEMP/no-sources.log"
+        grep -F 'TESSERACT_RS_LEPTONICA_SRC' "$RUNNER_TEMP/no-sources.log"
+        if env TESSERACT_RS_LEPTONICA_SRC="$RUNNER_TEMP/src/leptonica" \
+            TESSERACT_RS_TESSERACT_SRC="$RUNNER_TEMP/src/tesseract.zip" \
+            cargo build --no-default-features --features bundled 2> "$RUNNER_TEMP/no-tessdata.log"; then
+          exit 1
+        fi
+        grep -F 'has no eng.traineddata, tur.traineddata' "$RUNNER_TEMP/no-tessdata.log"
+        grep -F 'TESSERACT_RS_SKIP_TESSDATA' "$RUNNER_TEMP/no-tessdata.log"
+      env:
+        TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
+
+    # The traineddata is placed the way a packager fills the cache. The
+    # libraries built above are reused.
+    - name: Test without the download feature
+      run: |
+        set -o pipefail
+        scripts/fill-mirror.sh "$RUNNER_TEMP/files"
+        mkdir -p "$TESSERACT_RS_CACHE_DIR/tessdata"
+        cp "$RUNNER_TEMP"/files/tessdata_best/*.traineddata "$TESSERACT_RS_CACHE_DIR/tessdata/"
+        cargo test --no-default-features --features bundled 2>&1 | tee "$RUNNER_TEMP/test.log"
+        grep -F 'Using leptonica source from' "$RUNNER_TEMP/test.log"
+        grep -F 'eng.traineddata already exists' "$RUNNER_TEMP/test.log"
+      env:
+        TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
+        TESSERACT_RS_LEPTONICA_SRC: ${{ runner.temp }}/src/leptonica
+        TESSERACT_RS_TESSERACT_SRC: ${{ runner.temp }}/src/tesseract.zip
 
   coverage:
     runs-on: ubuntu-latest

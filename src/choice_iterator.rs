@@ -79,7 +79,7 @@ impl Drop for ChoiceIterator {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 #[link(name = "tesseract")]
 extern "C" {
     fn TessChoiceIteratorDelete(handle: *mut c_void);

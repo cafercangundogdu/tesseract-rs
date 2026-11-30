@@ -259,7 +259,7 @@ impl Drop for PageIterator {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 #[link(name = "tesseract")]
 extern "C" {
     pub fn TessPageIteratorDelete(handle: *mut c_void);
