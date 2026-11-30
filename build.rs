@@ -12,6 +12,12 @@
 #[path = "src/cache_dir.rs"]
 mod cache_dir;
 
+// Generated, with one line per file. rustfmt would spread each over four.
+#[cfg(feature = "build-tesseract")]
+#[rustfmt::skip]
+#[path = "build/tessdata_checksums.rs"]
+mod tessdata_checksums;
+
 /// A `CARGO_CFG_TARGET_*` value, for example `target_cfg("OS")`. These
 /// describe the target, whereas `cfg!` in a build script describes the
 /// machine the script runs on.
@@ -87,6 +93,18 @@ impl TessdataVariant {
         }
     }
 
+    /// The commit the repository is pinned to, and the SHA-256 of every
+    /// `<lang>.traineddata` at its top level in that commit.
+    #[cfg(feature = "build-tesseract")]
+    fn pinned(self) -> (&'static str, &'static [(&'static str, &'static str)]) {
+        use tessdata_checksums::*;
+        match self {
+            TessdataVariant::Best => (TESSDATA_BEST_COMMIT, TESSDATA_BEST_SHA256),
+            TessdataVariant::Fast => (TESSDATA_FAST_COMMIT, TESSDATA_FAST_SHA256),
+            TessdataVariant::Standard => (TESSDATA_COMMIT, TESSDATA_SHA256),
+        }
+    }
+
     /// Name of the directory inside the cache directory. Every variant has
     /// its own: the directory is shared between projects and a file that
     /// exists is not downloaded again, so a common one would hand the models
@@ -126,20 +144,61 @@ mod build_tesseract {
     use crate::cache_dir::{env_path, user_cache_dir, CACHE_DIR_VAR};
     use crate::{link_cxx_runtime, target_cfg, tessdata_variant};
     use cmake::Config;
+    use sha2::{Digest, Sha256};
     use std::env;
     use std::fs;
+    use std::io::Read;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    // Use specific release versions for stability.
+    // The sources the bundled build compiles: the version, the digest of its
+    // source tree (see tree_digest()) and the GitHub repository whose tag of
+    // that version is downloaded. To move to another version, change it here,
+    // run scripts/source-digest.py and paste the digest it prints.
     // NOTE: when bumping these, also update the Windows library name variants
     // in build_or_use_cached() (leptonica-<ver>.lib and tesseract<MAJ><MIN>.lib).
-    const LEPTONICA_URL: &str =
-        "https://github.com/DanBloomberg/leptonica/archive/refs/tags/1.87.0.zip";
-    const TESSERACT_URL: &str =
-        "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.5.zip";
+    const LEPTONICA_VERSION: &str = "1.87.0";
+    const LEPTONICA_SHA256: &str =
+        "ae7558c0d0d58721ee4298e1c199afa87d2da70367f85ff9ae8c0f1caa21778d";
+    const LEPTONICA_REPOSITORY: &str = "DanBloomberg/leptonica";
+
+    const TESSERACT_VERSION: &str = "5.5.5";
+    const TESSERACT_SHA256: &str =
+        "7834590d1c5b59e43a24a966aa0cb761940035b2fd62128e204cdf7551df0631";
+    const TESSERACT_REPOSITORY: &str = "tesseract-ocr/tesseract";
+
+    /// A library that is compiled from downloaded sources.
+    struct Source {
+        name: &'static str,
+        version: &'static str,
+        sha256: &'static str,
+        repository: &'static str,
+    }
+
+    const LEPTONICA: Source = Source {
+        name: "leptonica",
+        version: LEPTONICA_VERSION,
+        sha256: LEPTONICA_SHA256,
+        repository: LEPTONICA_REPOSITORY,
+    };
+    const TESSERACT: Source = Source {
+        name: "tesseract",
+        version: TESSERACT_VERSION,
+        sha256: TESSERACT_SHA256,
+        repository: TESSERACT_REPOSITORY,
+    };
+
+    impl Source {
+        /// The archive GitHub generates for the tag of the version.
+        fn url(&self) -> String {
+            format!(
+                "https://github.com/{}/archive/refs/tags/{}.zip",
+                self.repository, self.version
+            )
+        }
+    }
 
     /// Variables that point the build at sources that are already on disk,
     /// so that nothing is downloaded.
@@ -245,16 +304,14 @@ mod build_tesseract {
         let cargo_out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"));
 
         let leptonica_dir = source_dir(
-            "leptonica",
+            &LEPTONICA,
             leptonica_src.as_deref(),
-            LEPTONICA_URL,
             &third_party_dir,
             &cargo_out_dir,
         );
         let tesseract_dir = source_dir(
-            "tesseract",
+            &TESSERACT,
             tesseract_src.as_deref(),
-            TESSERACT_URL,
             &third_party_dir,
             &cargo_out_dir,
         );
@@ -935,17 +992,21 @@ mod build_tesseract {
         Some(path)
     }
 
-    /// The source tree to build `name` from. Supplied sources are used where
-    /// they are, or unpacked into `OUT_DIR` when they are an archive.
+    /// The source tree to build `source` from. Supplied sources are used
+    /// where they are, or unpacked into `OUT_DIR` when they are an archive.
     /// Otherwise the sources come from the cache directory and are
     /// downloaded on first use.
+    ///
+    /// Only a download is checked against the pinned digest. Supplied
+    /// sources and a directory that is already in the cache were put there
+    /// by the user or a packager and are used as they are.
     fn source_dir(
-        name: &str,
+        source: &Source,
         supplied: Option<&Path>,
-        url: &str,
         third_party_dir: &Path,
         cargo_out_dir: &Path,
     ) -> PathBuf {
+        let name = source.name;
         let Some(supplied) = supplied else {
             let dir = third_party_dir.join(name);
             if dir.exists() {
@@ -953,7 +1014,7 @@ mod build_tesseract {
             } else {
                 fs::create_dir_all(third_party_dir)
                     .expect("Failed to create third_party directory");
-                download_and_extract(third_party_dir, url, name);
+                download_and_extract(third_party_dir, source);
             }
             println!("cargo:rerun-if-changed={}", dir.display());
             return dir;
@@ -1081,23 +1142,55 @@ mod build_tesseract {
         text
     }
 
-    fn download_and_extract(target_dir: &Path, url: &str, name: &str) -> PathBuf {
+    /// Download `url` into the file `dest` and make sure it is what was
+    /// pinned. `check` looks at the file and says what is wrong with it.
+    ///
+    /// When this fails nothing is left at `dest`, so that a later build
+    /// cannot take the file for a good one. The error is the reason.
+    fn fetch(
+        client: &reqwest::blocking::Client,
+        url: &str,
+        dest: &Path,
+        check: impl Fn(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = match download(client, url, dest) {
+            Ok(_) => check(dest),
+            Err(DownloadError::Status(status)) => Err(format!("HTTP {}", status)),
+            Err(DownloadError::Transient(reason)) => {
+                Err(format!("{} (after {} attempts)", reason, DOWNLOAD_ATTEMPTS))
+            }
+        };
+        if result.is_err() {
+            let _ = fs::remove_file(dest);
+        }
+        result
+    }
+
+    fn download_and_extract(target_dir: &Path, source: &Source) -> PathBuf {
         fs::create_dir_all(target_dir).expect("Failed to create target directory");
 
+        let name = source.name;
+        let url = source.url();
         println!("cargo:warning=Downloading {} from {}", name, url);
         let temp_file = target_dir.join(format!("{}.zip", name));
-        match download(&http_client(), url, &temp_file) {
-            Ok(bytes) => println!("cargo:warning=Downloaded {} bytes for {}", bytes, name),
-            Err(DownloadError::Status(status)) => {
-                panic!("Failed to download {}: HTTP {}", name, status)
-            }
-            Err(DownloadError::Transient(reason)) => panic!(
-                "Failed to download {} from {} after {} attempts: {}. \
+        // Nothing is unpacked before the archive has been checked.
+        let check = |archive: &Path| match tree_digest(archive) {
+            Ok(digest) if digest == source.sha256 => Ok(()),
+            Ok(digest) => Err(format!(
+                "the SHA-256 of the source tree is {}, expected {}",
+                digest, source.sha256
+            )),
+            Err(e) => Err(format!("not a usable zip archive: {}", e)),
+        };
+        if let Err(reason) = fetch(&http_client(), &url, &temp_file, check) {
+            panic!(
+                "Failed to download {} from {}: {}. \
                  See \"Building without network access\" in the README for building \
                  from sources that are already on disk.",
-                name, url, DOWNLOAD_ATTEMPTS, reason
-            ),
+                name, url, reason
+            );
         }
+        println!("cargo:warning=Downloaded and verified {}", name);
 
         let extract_dir = target_dir.join(name);
         extract_archive(&temp_file, &extract_dir, name);
@@ -1105,6 +1198,84 @@ mod build_tesseract {
         fs::remove_file(temp_file).expect("Failed to remove temporary zip file");
 
         extract_dir
+    }
+
+    /// The SHA-256 of everything `reader` delivers, in lowercase hex.
+    fn sha256_hex(mut reader: impl Read) -> std::io::Result<String> {
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(hex(&hasher.finalize()))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{:02x}", byte)).collect()
+    }
+
+    /// The digest of the source tree in a zip archive.
+    ///
+    /// It covers what extract_archive() writes to disk and nothing else: the
+    /// paths of the files, without the archive's top-level directory, and
+    /// their contents. It is the SHA-256 of a list that has one line per
+    /// file,
+    ///
+    /// ```text
+    /// <SHA-256 of the file contents, in hex>  <path>\n
+    /// ```
+    ///
+    /// with two spaces in between, the path written with `/`, and the lines
+    /// sorted by the bytes of the path. Directory entries, permissions,
+    /// timestamps, the compression, the order of the entries and the name of
+    /// the top-level directory do not go into it.
+    ///
+    /// The archive itself is not pinned: GitHub generates it on request and
+    /// does not promise the same bytes every time. scripts/source-digest.py
+    /// computes the same digest for an archive or an unpacked tree.
+    fn tree_digest(archive_path: &Path) -> Result<String, String> {
+        use zip::ZipArchive;
+
+        let file = fs::File::open(archive_path).map_err(|e| e.to_string())?;
+        let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+        let mut lines = Vec::new();
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            if file.is_dir() {
+                continue;
+            }
+            let file_path = file
+                .enclosed_name()
+                .ok_or_else(|| format!("unsafe path {:?}", file.name()))?;
+            // As in extract_archive(): without the top-level directory.
+            let path = file_path
+                .components()
+                .skip(1)
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            if path.is_empty() {
+                continue;
+            }
+            // A line feed would let two files pass as one line of the list.
+            if path.contains('\n') {
+                return Err(format!("path {:?} contains a line feed", path));
+            }
+            let contents = sha256_hex(&mut file).map_err(|e| format!("{}: {}", path, e))?;
+            lines.push((path, contents));
+        }
+        lines.sort();
+
+        let mut hasher = Sha256::new();
+        for (path, contents) in &lines {
+            hasher.update(format!("{}  {}\n", contents, path));
+        }
+        Ok(hex(&hasher.finalize()))
     }
 
     /// Unpack a zip archive into `extract_dir`, replacing what is there. The
@@ -1211,7 +1382,8 @@ mod build_tesseract {
     /// directory for every language that is not already there.
     ///
     /// Does nothing when `TESSERACT_RS_SKIP_TESSDATA` is set. Whatever is in
-    /// the directory already is still used.
+    /// the directory already is still used. Such a file is not verified: it
+    /// may be a model of the user's own.
     pub(crate) fn download_tessdata(languages: &[String]) {
         println!("cargo:rerun-if-env-changed=TESSERACT_RS_SKIP_TESSDATA");
         let skip = env::var_os("TESSERACT_RS_SKIP_TESSDATA")
@@ -1224,46 +1396,74 @@ mod build_tesseract {
         fs::create_dir_all(&tessdata_dir).expect("Failed to create Tessdata directory");
 
         let repository = tessdata_variant().repository();
-        let client = http_client();
+        let (commit, checksums) = tessdata_variant().pinned();
 
+        // Look up everything that is missing before the first download, so
+        // that a code the repository does not have stops the build without
+        // a request being made.
+        let mut missing = Vec::new();
         for lang in languages {
             let filename = format!("{}.traineddata", lang);
-            let file_path = tessdata_dir.join(&filename);
-
-            if file_path.exists() {
+            if tessdata_dir.join(&filename).exists() {
                 println!(
                     "cargo:warning={} already exists, skipping download",
                     filename
                 );
                 continue;
             }
+            let Some((_, sha256)) = checksums.iter().find(|(code, _)| code == lang) else {
+                panic!(
+                    "No traineddata for language '{}' in {}. The codes are the names of the \
+                     .traineddata files at the top level of \
+                     https://github.com/tesseract-ocr/{}/tree/{}. \
+                     To use a model of your own, place {} in {}.",
+                    lang,
+                    repository,
+                    repository,
+                    commit,
+                    filename,
+                    tessdata_dir.display()
+                );
+            };
+            missing.push((filename, *sha256));
+        }
+        if missing.is_empty() {
+            return;
+        }
 
-            // Download under a temporary name and rename once complete, so an
-            // interrupted build never leaves a truncated file that later
-            // builds would treat as already present. The name is unique per
-            // process because the directory is shared: another build (a
-            // second project, rust-analyzer) may be fetching the same file.
+        let client = http_client();
+
+        for (filename, sha256) in missing {
+            let file_path = tessdata_dir.join(&filename);
+
+            // Download under a temporary name and rename once the file is
+            // complete and verified, so an interrupted build never leaves a
+            // truncated file that later builds would treat as already
+            // present. The name is unique per process because the directory
+            // is shared: another build (a second project, rust-analyzer) may
+            // be fetching the same file.
             let url = format!(
-                "https://github.com/tesseract-ocr/{}/raw/main/{}",
-                repository, filename
+                "https://github.com/tesseract-ocr/{}/raw/{}/{}",
+                repository, commit, filename
             );
             let partial_path =
                 tessdata_dir.join(format!("{}.{}.part", filename, std::process::id()));
-            match download(&client, &url, &partial_path) {
-                Ok(_) => {}
-                Err(DownloadError::Status(reqwest::StatusCode::NOT_FOUND)) => panic!(
-                    "No traineddata found for language '{}' ({}). \
-                     See https://github.com/tesseract-ocr/{} for the available codes.",
-                    lang, url, repository
-                ),
-                Err(DownloadError::Status(status)) => {
-                    panic!("Failed to download {}: HTTP {}", filename, status)
+            let check = |file: &Path| {
+                let actual = fs::File::open(file)
+                    .and_then(sha256_hex)
+                    .map_err(|e| e.to_string())?;
+                if actual == sha256 {
+                    Ok(())
+                } else {
+                    Err(format!("the SHA-256 is {}, expected {}", actual, sha256))
                 }
-                Err(DownloadError::Transient(reason)) => panic!(
-                    "Failed to download {} from {} after {} attempts: {}. \
+            };
+            if let Err(reason) = fetch(&client, &url, &partial_path, check) {
+                panic!(
+                    "Failed to download {} from {}: {}. \
                      Set TESSERACT_RS_SKIP_TESSDATA=1 to build without downloading traineddata.",
-                    filename, url, DOWNLOAD_ATTEMPTS, reason
-                ),
+                    filename, url, reason
+                );
             }
 
             if let Err(e) = fs::rename(&partial_path, &file_path) {

@@ -1002,13 +1002,28 @@ jobs:
 
     - name: Fetch the sources
       run: |
-        leptonica_url=$(grep -oE 'https://github.com/DanBloomberg/leptonica/archive/[^"]+' build.rs)
-        tesseract_url=$(grep -oE 'https://github.com/tesseract-ocr/tesseract/archive/[^"]+' build.rs)
+        leptonica_version=$(sed -n 's/.*const LEPTONICA_VERSION: &str = "\(.*\)";/\1/p' build.rs)
+        tesseract_version=$(sed -n 's/.*const TESSERACT_VERSION: &str = "\(.*\)";/\1/p' build.rs)
+        test -n "$leptonica_version"
+        test -n "$tesseract_version"
         mkdir -p "$RUNNER_TEMP/src/unpacked"
-        curl -fsSL -o "$RUNNER_TEMP/src/leptonica.zip" "$leptonica_url"
-        curl -fsSL -o "$RUNNER_TEMP/src/tesseract.zip" "$tesseract_url"
+        curl -fsSL -o "$RUNNER_TEMP/src/leptonica.zip" \
+          "https://github.com/DanBloomberg/leptonica/archive/refs/tags/$leptonica_version.zip"
+        curl -fsSL -o "$RUNNER_TEMP/src/tesseract.zip" \
+          "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/$tesseract_version.zip"
         unzip -q "$RUNNER_TEMP/src/leptonica.zip" -d "$RUNNER_TEMP/src/unpacked"
         mv "$RUNNER_TEMP"/src/unpacked/leptonica-* "$RUNNER_TEMP/src/leptonica"
+
+    # An unpacked tree and an archive: both have to give the digest build.rs
+    # pins the downloaded sources to.
+    - name: Check the digests of the sources
+      run: |
+        python3 scripts/source-digest.py "$RUNNER_TEMP/src/leptonica" "$RUNNER_TEMP/src/tesseract.zip" \
+          | tee "$RUNNER_TEMP/digests.txt"
+        test "$(wc -l < "$RUNNER_TEMP/digests.txt")" -eq 2
+        while read -r digest _; do
+          grep -F "\"$digest\"" build.rs
+        done < "$RUNNER_TEMP/digests.txt"
 
     - name: Build from the fetched sources
       run: |
