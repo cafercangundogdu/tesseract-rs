@@ -235,8 +235,15 @@ impl PageIterator {
                 &mut first_line_indent,
             )
         };
+        let justification = TessParagraphJustification::from_int(justification);
+        // Without a paragraph model Tesseract reports an unknown
+        // justification. Before 5.5.5 it then left the other values unset,
+        // and the C API copied two flags that were never initialised.
+        if justification == TessParagraphJustification::JUSTIFICATION_UNKNOWN {
+            return Ok((justification, false, false, 0));
+        }
         Ok((
-            TessParagraphJustification::from_int(justification),
+            justification,
             is_list_item != 0,
             is_crown != 0,
             first_line_indent,
