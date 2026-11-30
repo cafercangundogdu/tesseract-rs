@@ -925,8 +925,8 @@ jobs:
         grep -F 'libc++_shared.so' "$RUNNER_TEMP/readelf.txt"
 
   # The cache directory can be set with TESSERACT_RS_CACHE_DIR, the tessdata
-  # download can be switched off, and the build has to work without a home
-  # directory it can write to.
+  # download can be switched off or pointed at other languages and models, and
+  # the build has to work without a home directory it can write to.
   cache-dir:
     runs-on: ubuntu-latest
     env:
@@ -959,6 +959,19 @@ jobs:
       env:
         TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
         TESSERACT_RS_SKIP_TESSDATA: 1
+
+    # Another variant goes into its own directory, and the one of the default
+    # variant, removed above, stays away.
+    - name: Build with other languages and the fast models
+      run: |
+        cargo test --verbose --test test_api test_default_tessdata_dir
+        test -f "$TESSERACT_RS_CACHE_DIR/tessdata_fast/eng.traineddata"
+        test -f "$TESSERACT_RS_CACHE_DIR/tessdata_fast/deu.traineddata"
+        test ! -e "$TESSERACT_RS_CACHE_DIR/tessdata"
+      env:
+        TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
+        TESSERACT_RS_TESSDATA_LANGUAGES: eng,deu
+        TESSERACT_RS_TESSDATA_VARIANT: fast
 
     - name: Build without a writable home directory
       run: |

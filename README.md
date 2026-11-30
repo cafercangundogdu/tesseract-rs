@@ -6,7 +6,7 @@
 
 - Safe Rust bindings for Tesseract OCR
 - Built-in compilation of Tesseract and Leptonica
-- Automatic download of Tesseract training data (English and Turkish)
+- Automatic download of Tesseract training data (English and Turkish unless you choose other languages)
 - High-level Rust API for common OCR tasks
 - Caching of compiled libraries for faster subsequent builds
 - Support for multiple operating systems (Linux, macOS, Windows, FreeBSD, Android)
@@ -28,7 +28,7 @@ For single-binary deployment with embedded tessdata:
 tesseract-rs = { version = "0.5.1", features = ["embed-tessdata"] }
 ```
 
-By default, both English and Turkish tessdata are embedded. To embed only specific languages, set the `TESSERACT_EMBED_LANGUAGES` environment variable during build:
+By default the languages the build downloads are embedded: English and Turkish, or the ones in `TESSERACT_RS_TESSDATA_LANGUAGES`. To embed other languages than the build downloads, set the `TESSERACT_EMBED_LANGUAGES` environment variable during build:
 
 ```bash
 # Embed only English
@@ -38,7 +38,7 @@ TESSERACT_EMBED_LANGUAGES=eng cargo build --features embed-tessdata
 TESSERACT_EMBED_LANGUAGES=eng,fra,deu cargo build --features embed-tessdata
 ```
 
-Any language from the top level of [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) (`deu`, `chi_sim`, ...) can be listed. Files that are not in the tessdata directory yet are downloaded during the build, and the build fails if a listed language cannot be found. To embed your own model, place `<name>.traineddata` in the tessdata directory and list `<name>`.
+Any language from the top level of [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) (`deu`, `chi_sim`, ...) can be listed, or of the repository selected with `TESSERACT_RS_TESSDATA_VARIANT`. Files that are not in the tessdata directory yet are downloaded during the build, and the build fails if a listed language cannot be found. To embed your own model, place `<name>.traineddata` in the tessdata directory and list `<name>`.
 
 ## Using a system-installed Tesseract
 
@@ -166,7 +166,9 @@ The following environment variables affect the build and test process:
 - `MACOSX_DEPLOYMENT_TARGET`: The macOS version to build for. Tesseract needs 10.15 or later, so lower values are raised to 10.15 with a build warning
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
 - `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
-- `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: `eng,tur`)
+- `TESSERACT_RS_TESSDATA_LANGUAGES`: Comma-separated languages whose traineddata the bundled build downloads (default: `eng,tur`)
+- `TESSERACT_RS_TESSDATA_VARIANT`: The models to download: `best` (default), `fast` or `standard` (see [Languages and models](#languages-and-models))
+- `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: the languages in `TESSERACT_RS_TESSDATA_LANGUAGES`)
 - `TESSERACT_RS_LEPTONICA_SRC`, `TESSERACT_RS_TESSERACT_SRC`: Absolute path of a source directory or zip archive to build from instead of downloading (see [Building without network access](#building-without-network-access))
 - `TESSERACT_RS_SKIP_TESSDATA`: Set to `1` to download no traineddata during the build. With `embed-tessdata` the languages to embed must then already be in the `tessdata` directory
 - `VCPKG_ROOT`, `VCPKGRS_TRIPLET`, `VCPKGRS_DYNAMIC`, `VCPKGRS_DISABLE`: Where and how `use-system-tesseract` looks for Tesseract in vcpkg on Windows (see [Windows](#windows))
@@ -198,7 +200,7 @@ build without a writable home directory, the build keeps everything in cargo's
 The cache includes:
 
 - Compiled Tesseract and Leptonica libraries
-- Downloaded training data in the `tessdata` subdirectory: eng.traineddata and tur.traineddata for bundled builds, plus any language listed in `TESSERACT_EMBED_LANGUAGES` when `embed-tessdata` is enabled
+- Downloaded training data in the `tessdata` subdirectory: eng.traineddata and tur.traineddata for bundled builds, or the languages in `TESSERACT_RS_TESSDATA_LANGUAGES`, plus any language listed in `TESSERACT_EMBED_LANGUAGES` when `embed-tessdata` is enabled
 - Third-party source code
 
 The training data files are automatically downloaded and placed in the appropriate `tessdata` subdirectory during the build process. You don't need to manually set up the tessdata directory unless you want to use a custom location.
@@ -207,7 +209,25 @@ Set `TESSERACT_RS_SKIP_TESSDATA=1` if the build should not download them, for ex
 
 The compiled library does not know this location. Pass the tessdata directory to `init()`, or set `TESSDATA_PREFIX` in the environment of the running program.
 
-Sources and compiled libraries are kept under `build/<crate version>/`, with one subdirectory per target (for example `x86_64-unknown-linux-gnu`). Different versions of this crate, different targets and, on Windows, different C runtimes therefore do not share build output. Compiler settings taken from the environment (`CC`, `CFLAGS`, ...) are not part of that layout, so run a build with `CARGO_CLEAN=1` after changing them. Directories that belong to versions you no longer use can be deleted. The `tessdata` directory is shared by all of them.
+Sources and compiled libraries are kept under `build/<crate version>/`, with one subdirectory per target (for example `x86_64-unknown-linux-gnu`). Different versions of this crate, different targets and, on Windows, different C runtimes therefore do not share build output. Compiler settings taken from the environment (`CC`, `CFLAGS`, ...) are not part of that layout, so run a build with `CARGO_CLEAN=1` after changing them. Directories that belong to versions you no longer use can be deleted. The tessdata directories are shared by all of them.
+
+### Languages and models
+
+`TESSERACT_RS_TESSDATA_LANGUAGES` lists the languages to download, and `TESSERACT_RS_TESSDATA_VARIANT` selects the models:
+
+```sh
+TESSERACT_RS_TESSDATA_LANGUAGES=eng,deu,chi_sim TESSERACT_RS_TESSDATA_VARIANT=fast cargo build
+```
+
+| Variant | Repository | Directory in the cache |
+| --- | --- | --- |
+| `best` (default) | [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) | `tessdata` |
+| `fast` | [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) | `tessdata_fast` |
+| `standard` | [tessdata](https://github.com/tesseract-ocr/tessdata) | `tessdata_standard` |
+
+`fast` is smaller and quicker at some cost in accuracy. `standard` also contains the models of the legacy engine, which the bundled Tesseract is built with. A language code is the name of a `<code>.traineddata` file at the top level of the repository.
+
+Each variant has a directory of its own, so the models of one are never used by a build that asked for another. `default_tessdata_dir()` returns the directory of the variant the crate was built with, and `embed-tessdata` embeds from it.
 
 ## Testing
 
@@ -226,7 +246,7 @@ The project includes several integration tests that verify OCR functionality. To
    cargo test
    ```
 
-Note: Setting `TESSDATA_PREFIX` is optional. If not set, the tests will use the default tessdata directory in the cache location. If you want to use a custom tessdata directory, you can set it:
+Note: Setting `TESSDATA_PREFIX` is optional. If not set, the tests will use the default tessdata directory in the cache location. The tests are written for the default languages and models, and a few of them fail with the `fast` or `standard` models. If you want to use a custom tessdata directory, you can set it:
 
 ```bash
 # Linux/macOS
