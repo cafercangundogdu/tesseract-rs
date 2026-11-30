@@ -93,7 +93,6 @@ fn draw_hello(image_data: &mut [u8], width: usize, height: usize) {
 
     let start_x = 20;
     let start_y = 15;
-    let letter_width = 10;
     let letter_spacing = 12;
 
     for (letter_idx, pattern) in patterns.iter().enumerate() {

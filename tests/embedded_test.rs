@@ -106,9 +106,9 @@ mod embedded_tests {
         // Draw simple text pattern (letter "A")
         for y in 10..25 {
             for x in 40..60 {
-                if (y == 10 && x >= 45 && x <= 55) ||  // Top bar
-                   (y == 17 && x >= 42 && x <= 58) ||  // Middle bar
-                   ((y >= 10 && y <= 25) && (x == 42 || x == 58))
+                if (y == 10 && (45..=55).contains(&x)) ||  // Top bar
+                   (y == 17 && (42..=58).contains(&x)) ||  // Middle bar
+                   ((10..=25).contains(&y) && (x == 42 || x == 58))
                 // Sides
                 {
                     image_data[y * width + x] = 0; // Black pixels
@@ -138,7 +138,7 @@ mod embedded_tests {
 mod no_embedded_tests {
     #[test]
     fn test_feature_not_enabled() {
-        // This test just ensures the test suite runs even when embed-tessdata is not enabled
-        assert!(true, "embed-tessdata feature not enabled");
+        // Keeps this test binary from being empty when embed-tessdata is
+        // not enabled.
     }
 }

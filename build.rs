@@ -1153,7 +1153,7 @@ fn generate_embedded_tessdata(languages: &[String]) {
     embedded_code.push_str("        self.data.keys().copied().collect()\n");
     embedded_code.push_str("    }\n");
     embedded_code.push_str("}\n\n");
-    embedded_code.push_str("pub static EMBEDDED_TESSDATA: std::sync::LazyLock<EmbeddedTessdata> = std::sync::LazyLock::new(|| EmbeddedTessdata::new());\n");
+    embedded_code.push_str("pub static EMBEDDED_TESSDATA: std::sync::LazyLock<EmbeddedTessdata> = std::sync::LazyLock::new(EmbeddedTessdata::new);\n");
 
     let embedded_file = Path::new(&out_dir).join("embedded_tessdata.rs");
     fs::write(&embedded_file, embedded_code).expect("Failed to write embedded tessdata file");

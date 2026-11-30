@@ -28,14 +28,14 @@ impl TesseractAPI {
     /// ```rust,no_run
     /// use tesseract_rs::TesseractAPI;
     ///
-    /// let api = TesseractAPI::new()?;
+    /// let api = TesseractAPI::new();
     /// api.init_embedded("eng")?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn init_embedded(&self, language: &str) -> Result<()> {
         let tessdata = EMBEDDED_TESSDATA
             .get(language)
-            .ok_or_else(|| crate::TesseractError::InitError)?;
+            .ok_or(crate::TesseractError::InitError)?;
 
         self.init_5(tessdata, tessdata.len() as i32, language, 3, &[])
     }
@@ -51,7 +51,7 @@ impl TesseractAPI {
     /// ```rust,no_run
     /// use tesseract_rs::TesseractAPI;
     ///
-    /// let api = TesseractAPI::new()?;
+    /// let api = TesseractAPI::new();
     /// let languages = api.embedded_languages();
     /// println!("Available embedded languages: {:?}", languages);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
