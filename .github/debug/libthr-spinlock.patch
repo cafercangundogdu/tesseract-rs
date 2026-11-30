@@ -1,0 +1,19 @@
+--- a/lib/libthr/thread/thr_spinlock.c
++++ b/lib/libthr/thread/thr_spinlock.c
+@@ -90,9 +90,15 @@
+ 
+ 	THR_UMUTEX_LOCK(curthread, &spinlock_static_lock);
+ 	if ((lck->thr_extra == NULL) && (spinlock_count < MAX_SPINLOCKS)) {
+-		lck->thr_extra = &extra[spinlock_count];
+ 		_thr_umutex_init(&extra[spinlock_count].lock);
+ 		extra[spinlock_count].owner = lck;
++		/*
++		 * Publish the lock last.  __thr_spinlock() reads thr_extra
++		 * without spinlock_static_lock, and a thread that found it set
++		 * before the umutex was initialized could take the umutex and
++		 * then have its ownership wiped by _thr_umutex_init().
++		 */
++		lck->thr_extra = &extra[spinlock_count];
+ 		spinlock_count++;
+ 	}
+ 	THR_UMUTEX_UNLOCK(curthread, &spinlock_static_lock);

@@ -1,0 +1,37 @@
+--- a/lib/libthr/thread/thr_spinlock.c
++++ b/lib/libthr/thread/thr_spinlock.c
+@@ -77,9 +77,12 @@
+ 		PANIC("Spinlock called when not threaded.");
+ 	if (!initialized)
+ 		PANIC("Spinlocks not initialized.");
+-	if (lck->thr_extra == NULL)
++	_extra = (struct spinlock_extra *)atomic_load_acq_ptr(
++	    (volatile uintptr_t *)(void *)&lck->thr_extra);
++	if (_extra == NULL) {
+ 		init_spinlock(lck);
+-	_extra = lck->thr_extra;
++		_extra = lck->thr_extra;
++	}
+ 	THR_UMUTEX_LOCK(_get_curthread(), &_extra->lock);
+ }
+ 
+@@ -90,9 +93,18 @@
+ 
+ 	THR_UMUTEX_LOCK(curthread, &spinlock_static_lock);
+ 	if ((lck->thr_extra == NULL) && (spinlock_count < MAX_SPINLOCKS)) {
+-		lck->thr_extra = &extra[spinlock_count];
+ 		_thr_umutex_init(&extra[spinlock_count].lock);
+ 		extra[spinlock_count].owner = lck;
++		/*
++		 * Publish the lock last, and so that the compiler cannot move
++		 * the store.  __thr_spinlock() reads thr_extra without
++		 * spinlock_static_lock, and a thread that found it set before
++		 * the umutex was initialized could take the umutex and then
++		 * have its ownership wiped by _thr_umutex_init().
++		 */
++		atomic_store_rel_ptr(
++		    (volatile uintptr_t *)(void *)&lck->thr_extra,
++		    (uintptr_t)&extra[spinlock_count]);
+ 		spinlock_count++;
+ 	}
+ 	THR_UMUTEX_UNLOCK(curthread, &spinlock_static_lock);
