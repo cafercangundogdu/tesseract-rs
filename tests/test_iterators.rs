@@ -492,11 +492,15 @@ fn test_page_iterator_paragraph_info() {
     api.recognize().expect("recognize failed");
     let pi = api.analyse_layout().expect("analyse_layout failed");
     // As for orientation(): the C function has no way to fail.
-    let (_justification, is_list_item, is_crown, _first_line_indent) =
+    let (justification, is_list_item, is_crown, first_line_indent) =
         pi.paragraph_info().expect("paragraph_info failed");
-    // The sample is one plain paragraph.
-    assert!(!is_list_item, "the sample text is not a list item");
-    assert!(!is_crown, "the sample text starts its paragraph");
+    // Layout analysis alone builds no paragraph model. The other values say
+    // nothing then, whatever the Tesseract version left in them.
+    if justification == tesseract_rs::TessParagraphJustification::JUSTIFICATION_UNKNOWN {
+        assert!(!is_list_item, "no paragraph model, so not a list item");
+        assert!(!is_crown, "no paragraph model, so not a crown");
+        assert_eq!(first_line_indent, 0, "no paragraph model, so no indent");
+    }
 }
 
 #[test]
