@@ -1,7 +1,7 @@
 use crate::enums::TessPageSegMode;
 use crate::error::{Result, TesseractError};
-use crate::page_iterator::{TessBaseAPIGetIterator, TessPageIteratorDelete};
-use crate::result_iterator::TessResultIteratorDelete;
+use crate::page_iterator::TessBaseAPIGetIterator;
+use crate::shim::tess_api;
 use crate::{PageIterator, ResultIterator};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -34,8 +34,14 @@ impl TesseractAPI {
     /// # Returns
     ///
     /// Returns a new instance of the Tesseract API.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Tesseract throws a C++ exception while creating the engine,
+    /// which it only does when it runs out of memory.
     pub fn new() -> Self {
-        let handle = unsafe { TessBaseAPICreate() };
+        let handle = unsafe { TessBaseAPICreate() }
+            .unwrap_or_else(|e| panic!("Failed to create the Tesseract engine: {}", e));
         TesseractAPI {
             handle: Arc::new(Mutex::new(handle)),
             config: Arc::new(Mutex::new(TesseractConfiguration {
@@ -52,7 +58,9 @@ impl TesseractAPI {
     ///
     /// Returns the version of the Tesseract engine as a string.
     pub fn version() -> String {
-        let version = unsafe { TessVersion() };
+        // TessVersion returns a string constant and has nothing to throw.
+        let version = unsafe { TessVersion() }
+            .unwrap_or_else(|e| panic!("Failed to get the Tesseract version: {}", e));
         unsafe { CStr::from_ptr(version) }
             .to_string_lossy()
             .into_owned()
@@ -88,7 +96,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe { TessBaseAPIInit3(*handle, datapath.as_ptr(), language.as_ptr()) };
+        let result = unsafe { TessBaseAPIInit3(*handle, datapath.as_ptr(), language.as_ptr())? };
         if result != 0 {
             Err(TesseractError::InitError)
         } else {
@@ -116,7 +124,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessBaseAPIMeanTextConf(*handle) })
+        Ok(unsafe { TessBaseAPIMeanTextConf(*handle)? })
     }
 
     /// Sets a Tesseract variable.
@@ -144,7 +152,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe { TessBaseAPISetVariable(*handle, name.as_ptr(), value.as_ptr()) };
+        let result = unsafe { TessBaseAPISetVariable(*handle, name.as_ptr(), value.as_ptr())? };
         if result != 1 {
             Err(TesseractError::SetVariableError)
         } else {
@@ -167,7 +175,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let value_ptr = unsafe { TessBaseAPIGetStringVariable(*handle, name.as_ptr()) };
+        let value_ptr = unsafe { TessBaseAPIGetStringVariable(*handle, name.as_ptr())? };
         if value_ptr.is_null() {
             return Err(TesseractError::GetVariableError);
         }
@@ -191,7 +199,7 @@ impl TesseractAPI {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
         let mut value: c_int = 0;
-        let ok = unsafe { TessBaseAPIGetIntVariable(*handle, name.as_ptr(), &mut value) };
+        let ok = unsafe { TessBaseAPIGetIntVariable(*handle, name.as_ptr(), &mut value)? };
         if ok != 0 {
             Ok(value)
         } else {
@@ -215,7 +223,7 @@ impl TesseractAPI {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
         let mut value: c_int = 0;
-        let ok = unsafe { TessBaseAPIGetBoolVariable(*handle, name.as_ptr(), &mut value) };
+        let ok = unsafe { TessBaseAPIGetBoolVariable(*handle, name.as_ptr(), &mut value)? };
         if ok != 0 {
             Ok(value != 0)
         } else {
@@ -239,7 +247,7 @@ impl TesseractAPI {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
         let mut value: c_double = 0.0;
-        let ok = unsafe { TessBaseAPIGetDoubleVariable(*handle, name.as_ptr(), &mut value) };
+        let ok = unsafe { TessBaseAPIGetDoubleVariable(*handle, name.as_ptr(), &mut value)? };
         if ok != 0 {
             Ok(value)
         } else {
@@ -261,7 +269,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetPageSegMode(*handle, mode as c_int) };
+        unsafe { TessBaseAPISetPageSegMode(*handle, mode as c_int)? };
         Ok(())
     }
 
@@ -275,7 +283,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let mode = unsafe { TessBaseAPIGetPageSegMode(*handle) };
+        let mode = unsafe { TessBaseAPIGetPageSegMode(*handle)? };
         Ok(TessPageSegMode::from_int(mode))
     }
 
@@ -289,7 +297,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe { TessBaseAPIRecognize(*handle, std::ptr::null_mut()) };
+        let result = unsafe { TessBaseAPIRecognize(*handle, std::ptr::null_mut())? };
         if result != 0 {
             Err(TesseractError::OcrError)
         } else {
@@ -311,13 +319,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetHOCRText(*handle, page) };
+        let text_ptr = unsafe { TessBaseAPIGetHOCRText(*handle, page)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -335,13 +343,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetAltoText(*handle, page) };
+        let text_ptr = unsafe { TessBaseAPIGetAltoText(*handle, page)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -359,13 +367,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetTsvText(*handle, page) };
+        let text_ptr = unsafe { TessBaseAPIGetTsvText(*handle, page)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -384,7 +392,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetInputName(*handle, name.as_ptr()) };
+        unsafe { TessBaseAPISetInputName(*handle, name.as_ptr())? };
         Ok(())
     }
 
@@ -398,7 +406,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let name_ptr = unsafe { TessBaseAPIGetInputName(*handle) };
+        let name_ptr = unsafe { TessBaseAPIGetInputName(*handle)? };
         if name_ptr.is_null() {
             return Err(TesseractError::NullPointerError);
         }
@@ -416,7 +424,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let path_ptr = unsafe { TessBaseAPIGetDatapath(*handle) };
+        let path_ptr = unsafe { TessBaseAPIGetDatapath(*handle)? };
         if path_ptr.is_null() {
             return Err(TesseractError::NullPointerError);
         }
@@ -434,7 +442,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessBaseAPIGetSourceYResolution(*handle) })
+        Ok(unsafe { TessBaseAPIGetSourceYResolution(*handle)? })
     }
 
     /// Gets the thresholded image.
@@ -447,7 +455,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let pix = unsafe { TessBaseAPIGetThresholdedImage(*handle) };
+        let pix = unsafe { TessBaseAPIGetThresholdedImage(*handle)? };
         if pix.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -469,13 +477,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetBoxText(*handle, page) };
+        let text_ptr = unsafe { TessBaseAPIGetBoxText(*handle, page)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -493,13 +501,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetLSTMBoxText(*handle, page) };
+        let text_ptr = unsafe { TessBaseAPIGetLSTMBoxText(*handle, page)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -517,13 +525,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetWordStrBoxText(*handle, page) };
+        let text_ptr = unsafe { TessBaseAPIGetWordStrBoxText(*handle, page)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -537,13 +545,13 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessBaseAPIGetUNLVText(*handle) };
+        let text_ptr = unsafe { TessBaseAPIGetUNLVText(*handle)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr) };
+        unsafe { TessDeleteText(text_ptr)? };
         Ok(result)
     }
 
@@ -557,7 +565,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let confidences_ptr = unsafe { TessBaseAPIAllWordConfidences(*handle) };
+        let confidences_ptr = unsafe { TessBaseAPIAllWordConfidences(*handle)? };
         if confidences_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
@@ -567,7 +575,7 @@ impl TesseractAPI {
             confidences.push(unsafe { *confidences_ptr.offset(i) });
             i += 1;
         }
-        unsafe { TessDeleteIntArray(confidences_ptr) };
+        unsafe { TessDeleteIntArray(confidences_ptr)? };
         Ok(confidences)
     }
 
@@ -587,7 +595,7 @@ impl TesseractAPI {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
         let wordstr = CString::new(wordstr).unwrap();
-        let result = unsafe { TessBaseAPIAdaptToWordStr(*handle, mode, wordstr.as_ptr()) };
+        let result = unsafe { TessBaseAPIAdaptToWordStr(*handle, mode, wordstr.as_ptr())? };
         Ok(result != 0)
     }
 
@@ -612,7 +620,7 @@ impl TesseractAPI {
                 &mut orient_conf,
                 &mut script_name_ptr,
                 &mut script_conf,
-            )
+            )?
         };
         if result == 0 {
             return Err(TesseractError::OcrError);
@@ -642,7 +650,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetMinOrientationMargin(*handle, margin) };
+        unsafe { TessBaseAPISetMinOrientationMargin(*handle, margin)? };
         Ok(())
     }
 
@@ -656,7 +664,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let iterator = unsafe { TessBaseAPIGetIterator(*handle) };
+        let iterator = unsafe { TessBaseAPIGetIterator(*handle)? };
         if iterator.is_null() {
             return Err(TesseractError::NullPointerError);
         }
@@ -677,7 +685,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetInputImage(*handle, pix) };
+        unsafe { TessBaseAPISetInputImage(*handle, pix)? };
         Ok(())
     }
 
@@ -691,7 +699,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let pix = unsafe { TessBaseAPIGetInputImage(*handle) };
+        let pix = unsafe { TessBaseAPIGetInputImage(*handle)? };
         if pix.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -714,7 +722,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetOutputName(*handle, name.as_ptr()) };
+        unsafe { TessBaseAPISetOutputName(*handle, name.as_ptr())? };
         Ok(())
     }
 
@@ -735,7 +743,8 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe { TessBaseAPISetDebugVariable(*handle, name.as_ptr(), value.as_ptr()) };
+        let result =
+            unsafe { TessBaseAPISetDebugVariable(*handle, name.as_ptr(), value.as_ptr())? };
         if result != 1 {
             Err(TesseractError::SetVariableError)
         } else {
@@ -758,7 +767,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe { TessBaseAPIPrintVariablesToFile(*handle, filename.as_ptr()) };
+        let result = unsafe { TessBaseAPIPrintVariablesToFile(*handle, filename.as_ptr())? };
         if result == 0 {
             Err(TesseractError::IoError)
         } else {
@@ -776,7 +785,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPIInitForAnalysePage(*handle) };
+        unsafe { TessBaseAPIInitForAnalysePage(*handle)? };
         Ok(())
     }
     /// Reads the configuration file.
@@ -794,7 +803,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPIReadConfigFile(*handle, filename.as_ptr()) };
+        unsafe { TessBaseAPIReadConfigFile(*handle, filename.as_ptr())? };
         Ok(())
     }
 
@@ -813,7 +822,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPIReadDebugConfigFile(*handle, filename.as_ptr()) };
+        unsafe { TessBaseAPIReadDebugConfigFile(*handle, filename.as_ptr())? };
         Ok(())
     }
 
@@ -827,7 +836,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessBaseAPIGetThresholdedImageScaleFactor(*handle) })
+        Ok(unsafe { TessBaseAPIGetThresholdedImageScaleFactor(*handle)? })
     }
 
     /// Processes the pages.
@@ -863,7 +872,7 @@ impl TesseractAPI {
                 retry_config_ptr,
                 timeout_millisec,
                 std::ptr::null_mut(), // renderer
-            )
+            )?
         };
         // TessBaseAPIProcessPages returns BOOL (0 = failure); the recognized
         // text is fetched separately via GetUTF8Text.
@@ -884,7 +893,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe { TessBaseAPIGetInitLanguagesAsString(*handle) };
+        let result = unsafe { TessBaseAPIGetInitLanguagesAsString(*handle)? };
         if result.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -903,7 +912,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let vec_ptr = unsafe { TessBaseAPIGetLoadedLanguagesAsVector(*handle) };
+        let vec_ptr = unsafe { TessBaseAPIGetLoadedLanguagesAsVector(*handle)? };
         self.string_vec_to_rust(vec_ptr)
     }
 
@@ -917,7 +926,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let vec_ptr = unsafe { TessBaseAPIGetAvailableLanguagesAsVector(*handle) };
+        let vec_ptr = unsafe { TessBaseAPIGetAvailableLanguagesAsVector(*handle)? };
         self.string_vec_to_rust(vec_ptr)
     }
 
@@ -945,7 +954,7 @@ impl TesseractAPI {
             result.push(c_str.to_str()?.to_owned());
             i += 1;
         }
-        unsafe { TessDeleteTextArray(vec_ptr) };
+        unsafe { TessDeleteTextArray(vec_ptr)? };
         Ok(result)
     }
 
@@ -959,7 +968,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPIClearAdaptiveClassifier(*handle) };
+        unsafe { TessBaseAPIClearAdaptiveClassifier(*handle)? };
         Ok(())
     }
 
@@ -973,7 +982,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPIClear(*handle) };
+        unsafe { TessBaseAPIClear(*handle)? };
         Ok(())
     }
 
@@ -987,7 +996,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPIEnd(*handle) };
+        unsafe { TessBaseAPIEnd(*handle)? };
         Ok(())
     }
 
@@ -1006,7 +1015,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessBaseAPIIsValidWord(*handle, word.as_ptr()) } != 0)
+        Ok(unsafe { TessBaseAPIIsValidWord(*handle, word.as_ptr())? } != 0)
     }
 
     /// Gets the text direction.
@@ -1022,7 +1031,7 @@ impl TesseractAPI {
         let mut out_degrees = 0;
         let mut out_confidence = 0.0;
         unsafe {
-            TessBaseAPIGetTextDirection(*handle, &mut out_degrees, &mut out_confidence);
+            TessBaseAPIGetTextDirection(*handle, &mut out_degrees, &mut out_confidence)?;
         }
         Ok((out_degrees, out_confidence))
     }
@@ -1056,7 +1065,7 @@ impl TesseractAPI {
                 oem,
                 config_ptr_ptrs.as_ptr(),
                 config_ptrs.len() as c_int,
-            )
+            )?
         };
         if result != 0 {
             Err(TesseractError::InitError)
@@ -1084,7 +1093,7 @@ impl TesseractAPI {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
         let result =
-            unsafe { TessBaseAPIInit2(*handle, datapath.as_ptr(), language.as_ptr(), oem) };
+            unsafe { TessBaseAPIInit2(*handle, datapath.as_ptr(), language.as_ptr(), oem)? };
         if result != 0 {
             Err(TesseractError::InitError)
         } else {
@@ -1125,7 +1134,7 @@ impl TesseractAPI {
                 std::ptr::null(),
                 0,
                 0,
-            )
+            )?
         };
         if result != 0 {
             Err(TesseractError::InitError)
@@ -1175,7 +1184,7 @@ impl TesseractAPI {
                 std::ptr::null(),
                 0,
                 0,
-            )
+            )?
         };
         if result != 0 {
             Err(TesseractError::InitError)
@@ -1233,7 +1242,7 @@ impl TesseractAPI {
                 height,
                 bytes_per_pixel,
                 bytes_per_line,
-            );
+            )?;
         }
         Ok(())
     }
@@ -1252,7 +1261,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetImage2(*handle, pix) };
+        unsafe { TessBaseAPISetImage2(*handle, pix)? };
         Ok(())
     }
 
@@ -1270,7 +1279,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetSourceResolution(*handle, ppi) };
+        unsafe { TessBaseAPISetSourceResolution(*handle, ppi)? };
         Ok(())
     }
 
@@ -1291,7 +1300,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessBaseAPISetRectangle(*handle, left, top, width, height) };
+        unsafe { TessBaseAPISetRectangle(*handle, left, top, width, height)? };
         Ok(())
     }
 
@@ -1311,7 +1320,7 @@ impl TesseractAPI {
             return Err(TesseractError::UninitializedError);
         }
 
-        let text_ptr = unsafe { TessBaseAPIGetUTF8Text(*handle) };
+        let text_ptr = unsafe { TessBaseAPIGetUTF8Text(*handle)? };
         if text_ptr.is_null() {
             return Err(TesseractError::OcrError);
         }
@@ -1320,7 +1329,7 @@ impl TesseractAPI {
         let result = unsafe {
             let c_str = CStr::from_ptr(text_ptr);
             let result = c_str.to_str()?.to_owned();
-            TessDeleteText(text_ptr);
+            TessDeleteText(text_ptr)?;
             result
         };
 
@@ -1337,7 +1346,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let iterator = unsafe { TessBaseAPIGetIterator(*handle) };
+        let iterator = unsafe { TessBaseAPIGetIterator(*handle)? };
         if iterator.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -1355,7 +1364,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let iterator = unsafe { TessBaseAPIAnalyseLayout(*handle) };
+        let iterator = unsafe { TessBaseAPIAnalyseLayout(*handle)? };
         if iterator.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -1377,7 +1386,7 @@ impl TesseractAPI {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let char_ptr = unsafe { TessBaseAPIGetUnichar(*handle, unichar_id) };
+        let char_ptr = unsafe { TessBaseAPIGetUnichar(*handle, unichar_id)? };
         if char_ptr.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -1396,24 +1405,20 @@ impl TesseractAPI {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
 
-        // Get both iterators
-        let page_iter = unsafe { TessBaseAPIAnalyseLayout(*handle) };
-        let result_iter = unsafe { TessBaseAPIGetIterator(*handle) };
+        // The page iterator is wrapped before the result iterator is asked
+        // for, so that it is deleted if that fails.
+        let page_iter = unsafe { TessBaseAPIAnalyseLayout(*handle)? };
+        if page_iter.is_null() {
+            return Err(TesseractError::NullPointerError);
+        }
+        let page_iter = PageIterator::new(page_iter);
 
-        if page_iter.is_null() || result_iter.is_null() {
-            if !page_iter.is_null() {
-                unsafe { TessPageIteratorDelete(page_iter) };
-            }
-            if !result_iter.is_null() {
-                unsafe { TessResultIteratorDelete(result_iter) };
-            }
+        let result_iter = unsafe { TessBaseAPIGetIterator(*handle)? };
+        if result_iter.is_null() {
             return Err(TesseractError::NullPointerError);
         }
 
-        Ok((
-            PageIterator::new(page_iter),
-            ResultIterator::new(result_iter),
-        ))
+        Ok((page_iter, ResultIterator::new(result_iter)))
     }
 
     /// Creates a new TesseractAPI instance with the same configuration.
@@ -1429,7 +1434,7 @@ impl TesseractAPI {
             config_guard.clone()
         };
 
-        let new_handle = unsafe { TessBaseAPICreate() };
+        let new_handle = unsafe { TessBaseAPICreate()? };
         let new_api = TesseractAPI {
             handle: Arc::new(Mutex::new(new_handle)),
             config: Arc::new(Mutex::new(config.clone())),
@@ -1452,9 +1457,11 @@ impl Drop for TesseractAPI {
     fn drop(&mut self) {
         if let Ok(handle) = self.handle.lock() {
             unsafe {
-                if !(*handle).is_null() {
-                    TessBaseAPIEnd(*handle);
-                    TessBaseAPIDelete(*handle);
+                // An exception cannot be reported from here. The destructor
+                // runs End again, and an exception in a destructor ends the
+                // process, so after a failed End the engine is left alone.
+                if !(*handle).is_null() && TessBaseAPIEnd(*handle).is_ok() {
+                    let _ = TessBaseAPIDelete(*handle);
                 }
             }
         }
@@ -1462,8 +1469,7 @@ impl Drop for TesseractAPI {
 }
 
 #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
-#[link(name = "tesseract")]
-extern "C" {
+tess_api! {
     fn TessBaseAPIMeanTextConf(handle: *mut c_void) -> c_int;
     fn TessBaseAPISetVariable(
         handle: *mut c_void,

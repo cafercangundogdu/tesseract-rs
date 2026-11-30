@@ -1,4 +1,5 @@
 use crate::error::{Result, TesseractError};
+use crate::shim::tess_api;
 use std::os::raw::{c_int, c_void};
 use std::sync::{Arc, Mutex};
 
@@ -15,8 +16,14 @@ impl TessMonitor {
     /// # Returns
     ///
     /// Returns the new instance of the TessMonitor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Tesseract throws a C++ exception while creating the monitor,
+    /// which it only does when it runs out of memory.
     pub fn new() -> Self {
-        let handle = unsafe { TessMonitorCreate() };
+        let handle = unsafe { TessMonitorCreate() }
+            .unwrap_or_else(|e| panic!("Failed to create the Tesseract monitor: {}", e));
         TessMonitor {
             handle: Arc::new(Mutex::new(handle)),
         }
@@ -32,7 +39,7 @@ impl TessMonitor {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessMonitorSetDeadlineMSecs(*handle, deadline) };
+        unsafe { TessMonitorSetDeadlineMSecs(*handle, deadline)? };
         Ok(())
     }
 
@@ -46,21 +53,21 @@ impl TessMonitor {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessMonitorGetProgress(*handle) })
+        Ok(unsafe { TessMonitorGetProgress(*handle)? })
     }
 }
 
 impl Drop for TessMonitor {
     fn drop(&mut self) {
         if let Ok(handle) = self.handle.lock() {
-            unsafe { TessMonitorDelete(*handle) };
+            // An exception cannot be reported from here.
+            let _ = unsafe { TessMonitorDelete(*handle) };
         }
     }
 }
 
 #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
-#[link(name = "tesseract")]
-extern "C" {
+tess_api! {
     pub fn TessMonitorCreate() -> *mut c_void;
     pub fn TessMonitorDelete(monitor: *mut c_void);
     pub fn TessMonitorSetDeadlineMSecs(monitor: *mut c_void, deadline: c_int);

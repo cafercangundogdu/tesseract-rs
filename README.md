@@ -47,7 +47,7 @@ Any language from the top level of [tessdata_best](https://github.com/tesseract-
 | `build-tesseract` (default) | `bundled` and `download` together |
 | `bundled` | Compiles the bundled Leptonica and Tesseract sources. Without `download` the sources and the traineddata have to be on disk (see [Building without network access](#building-without-network-access)) |
 | `download` | Lets the build download the sources and the traineddata that are not on disk |
-| `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets |
+| `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets. Needs a C++ compiler for the [wrappers that catch exceptions](#c-exceptions) |
 | `embed-tessdata` | Embeds traineddata in the binary. Enables `build-tesseract` |
 
 One of `bundled` and `use-system-tesseract` has to be enabled.
@@ -86,8 +86,16 @@ The bindings declare functions that Tesseract has had since 5.4
 them. CI runs the tests against the Tesseract that Ubuntu, Homebrew and vcpkg
 ship, currently 5.5.
 
-With `default-features = false` the build script depends on the `pkg-config`
-and `vcpkg` crates only. CMake and the HTTP client are not compiled.
+With `default-features = false` the build script depends on the `pkg-config`,
+`vcpkg` and `cc` crates, five crates with the two that `cc` uses. CMake and
+the HTTP client are not compiled.
+
+This mode needs a C++17 compiler as well. The crate compiles one small C++
+file against the headers of the installed Tesseract (see
+[C++ exceptions](#c-exceptions)). `CXX` and `CXXFLAGS` apply to it. Use the
+compiler and the C++ runtime that the installed Tesseract was built with. On
+MSVC targets the file is compiled against the C runtime of the Rust build,
+which is also the one of the vcpkg triplet.
 
 ### Windows
 
@@ -500,6 +508,34 @@ fn load_test_image(filename: &str) -> Result<(Vec<u8>, u32, u32), Box<dyn Error>
     Ok((img.into_raw(), width, height))
 }
 ```
+
+## C++ exceptions
+
+Tesseract is C++ and some of its failures are C++ exceptions. Its C API does not catch them, and an exception that reaches Rust code is undefined behaviour; in practice the process aborts. This crate therefore calls Tesseract through wrappers (`src/shim.cpp`) that catch every exception.
+
+A function that returns `Result` returns `TesseractError::Exception` when that happens. The text is the type of the exception and its message:
+
+```rust
+let api = TesseractAPI::new();
+// The directory does not exist, so init() fails with InitError.
+let _ = api.init("/no/such/tessdata", "eng");
+
+match api.get_available_languages() {
+    Ok(languages) => println!("{languages:?}"),
+    // Tesseract walks the directory with std::filesystem, which throws:
+    // "std::filesystem::filesystem_error: filesystem error: ... No such file or directory"
+    Err(TesseractError::Exception(description)) => eprintln!("{description}"),
+    Err(error) => eprintln!("{error}"),
+}
+```
+
+Tesseract 5.5.5, the bundled version, throws there, and in `init()` when `TESSDATA_PREFIX` names a path that cannot be examined, such as one inside a directory the user may not enter. Older versions throw in more places: 5.5.2 also does in `detect_os()` with a model that has no legacy engine, and in `init_5()` with data that is not a traineddata file. In all of these cases the same `TesseractAPI` can be used again afterwards. Tesseract does not promise that for every exception, so create a new one when in doubt.
+
+`TesseractAPI::new()`, `TesseractAPI::version()` and `TessMonitor::new()` have no error to return and panic instead. For the two constructors an exception means that memory ran out. Dropping a value ignores an exception.
+
+Some failures are not exceptions and still end the process: an assertion inside Tesseract (`ASSERT_HOST`) calls `abort()`, and so does an exception thrown from a C++ destructor.
+
+`TesseractError` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm.
 
 ## Building
 

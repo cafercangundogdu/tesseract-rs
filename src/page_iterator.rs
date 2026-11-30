@@ -3,6 +3,7 @@ use crate::enums::{
     TessTextlineOrder, TessWritingDirection,
 };
 use crate::error::{Result, TesseractError};
+use crate::shim::tess_api;
 use std::os::raw::{c_float, c_int, c_void};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -36,7 +37,7 @@ impl PageIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        unsafe { TessPageIteratorBegin(*handle) };
+        unsafe { TessPageIteratorBegin(*handle)? };
         Ok(())
     }
 
@@ -54,7 +55,7 @@ impl PageIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessPageIteratorNext(*handle, level as c_int) != 0 })
+        Ok(unsafe { TessPageIteratorNext(*handle, level as c_int)? != 0 })
     }
 
     /// Checks if the current iterator is at the beginning of the specified level.
@@ -71,7 +72,7 @@ impl PageIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessPageIteratorIsAtBeginningOf(*handle, level as c_int) != 0 })
+        Ok(unsafe { TessPageIteratorIsAtBeginningOf(*handle, level as c_int)? != 0 })
     }
 
     /// Checks if the current iterator is at the final element of the specified level.
@@ -94,7 +95,7 @@ impl PageIterator {
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
         Ok(unsafe {
-            TessPageIteratorIsAtFinalElement(*handle, level as c_int, element as c_int) != 0
+            TessPageIteratorIsAtFinalElement(*handle, level as c_int, element as c_int)? != 0
         })
     }
 
@@ -124,7 +125,7 @@ impl PageIterator {
                 &mut top,
                 &mut right,
                 &mut bottom,
-            )
+            )?
         };
         if result == 0 {
             Err(TesseractError::InvalidParameterError)
@@ -143,7 +144,7 @@ impl PageIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let block_type = unsafe { TessPageIteratorBlockType(*handle) };
+        let block_type = unsafe { TessPageIteratorBlockType(*handle)? };
         Ok(TessPolyBlockType::from_int(block_type))
     }
 
@@ -165,8 +166,9 @@ impl PageIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result =
-            unsafe { TessPageIteratorBaseline(*handle, level, &mut x1, &mut y1, &mut x2, &mut y2) };
+        let result = unsafe {
+            TessPageIteratorBaseline(*handle, level, &mut x1, &mut y1, &mut x2, &mut y2)?
+        };
         if result == 0 {
             Err(TesseractError::InvalidParameterError)
         } else {
@@ -202,7 +204,7 @@ impl PageIterator {
                 &mut writing_direction,
                 &mut textline_order,
                 &mut deskew_angle,
-            )
+            )?
         };
         Ok((
             TessOrientation::from_int(orientation),
@@ -233,7 +235,7 @@ impl PageIterator {
                 &mut is_list_item,
                 &mut is_crown,
                 &mut first_line_indent,
-            )
+            )?
         };
         let justification = TessParagraphJustification::from_int(justification);
         // Without a paragraph model Tesseract reports an unknown
@@ -254,14 +256,14 @@ impl PageIterator {
 impl Drop for PageIterator {
     fn drop(&mut self) {
         if let Ok(handle) = self.handle.lock() {
-            unsafe { TessPageIteratorDelete(*handle) };
+            // An exception cannot be reported from here.
+            let _ = unsafe { TessPageIteratorDelete(*handle) };
         }
     }
 }
 
 #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
-#[link(name = "tesseract")]
-extern "C" {
+tess_api! {
     pub fn TessPageIteratorDelete(handle: *mut c_void);
     pub fn TessPageIteratorBegin(handle: *mut c_void);
     pub fn TessPageIteratorNext(handle: *mut c_void, level: c_int) -> c_int;

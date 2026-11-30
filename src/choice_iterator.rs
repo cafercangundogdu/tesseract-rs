@@ -1,4 +1,5 @@
 use crate::error::{Result, TesseractError};
+use crate::shim::tess_api;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_float, c_int, c_void};
 use std::sync::{Arc, Mutex};
@@ -32,7 +33,7 @@ impl ChoiceIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessChoiceIteratorNext(*handle) != 0 })
+        Ok(unsafe { TessChoiceIteratorNext(*handle)? != 0 })
     }
 
     /// Gets the UTF-8 text for the current choice.
@@ -45,7 +46,7 @@ impl ChoiceIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessChoiceIteratorGetUTF8Text(*handle) };
+        let text_ptr = unsafe { TessChoiceIteratorGetUTF8Text(*handle)? };
         if text_ptr.is_null() {
             return Err(TesseractError::NullPointerError);
         }
@@ -67,21 +68,21 @@ impl ChoiceIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessChoiceIteratorConfidence(*handle) })
+        Ok(unsafe { TessChoiceIteratorConfidence(*handle)? })
     }
 }
 
 impl Drop for ChoiceIterator {
     fn drop(&mut self) {
         if let Ok(handle) = self.handle.lock() {
-            unsafe { TessChoiceIteratorDelete(*handle) };
+            // An exception cannot be reported from here.
+            let _ = unsafe { TessChoiceIteratorDelete(*handle) };
         }
     }
 }
 
 #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
-#[link(name = "tesseract")]
-extern "C" {
+tess_api! {
     fn TessChoiceIteratorDelete(handle: *mut c_void);
     fn TessChoiceIteratorNext(handle: *mut c_void) -> c_int;
     fn TessChoiceIteratorGetUTF8Text(handle: *mut c_void) -> *const c_char;

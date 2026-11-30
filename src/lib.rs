@@ -91,6 +91,7 @@
 pub use error::{Result, TesseractError};
 mod error;
 mod page_iterator;
+mod shim;
 pub use page_iterator::PageIterator;
 mod result_iterator;
 pub use result_iterator::ResultIterator;
@@ -155,3 +156,18 @@ pub fn default_tessdata_dir() -> Option<std::path::PathBuf> {
 mod embedded;
 #[cfg(feature = "embed-tessdata")]
 pub use embedded::*;
+
+/// Makes the shim throw a C++ exception and catch it the way it does for a
+/// call into Tesseract. This exists for the tests of this crate.
+///
+/// `kind` selects the exception: 1 is a `std::runtime_error`, 2 is an `int`,
+/// 3 is `std::bad_alloc` and 4 is a `std::runtime_error` whose message does
+/// not fit the buffer. Any other value throws nothing.
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
+#[doc(hidden)]
+pub fn throw_in_shim(kind: i32) -> Result<()> {
+    shim::tess_api! {
+        fn test_throw(kind: std::os::raw::c_int);
+    }
+    unsafe { test_throw(kind) }
+}

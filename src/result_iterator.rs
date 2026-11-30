@@ -1,6 +1,7 @@
 use crate::api::TessDeleteText;
 use crate::enums::TessPageIteratorLevel;
 use crate::error::{Result, TesseractError};
+use crate::shim::tess_api;
 use crate::ChoiceIterator;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_float, c_int, c_void};
@@ -43,13 +44,13 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let text_ptr = unsafe { TessResultIteratorGetUTF8Text(*handle, level as c_int) };
+        let text_ptr = unsafe { TessResultIteratorGetUTF8Text(*handle, level as c_int)? };
         if text_ptr.is_null() {
             return Err(TesseractError::NullPointerError);
         }
         let c_str = unsafe { CStr::from_ptr(text_ptr) };
         let result = c_str.to_str()?.to_owned();
-        unsafe { TessDeleteText(text_ptr as *mut c_char) };
+        unsafe { TessDeleteText(text_ptr as *mut c_char)? };
         Ok(result)
     }
 
@@ -67,7 +68,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorConfidence(*handle, level as c_int) })
+        Ok(unsafe { TessResultIteratorConfidence(*handle, level as c_int)? })
     }
 
     /// Gets the recognition language of the current iterator.
@@ -80,7 +81,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let lang_ptr = unsafe { TessResultIteratorWordRecognitionLanguage(*handle) };
+        let lang_ptr = unsafe { TessResultIteratorWordRecognitionLanguage(*handle)? };
         if lang_ptr.is_null() {
             return Err(TesseractError::NullPointerError);
         }
@@ -118,7 +119,7 @@ impl ResultIterator {
                 &mut is_smallcaps,
                 &mut pointsize,
                 &mut font_id,
-            )
+            )?
         };
 
         if font_name.is_null() {
@@ -147,7 +148,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorWordIsFromDictionary(*handle) != 0 })
+        Ok(unsafe { TessResultIteratorWordIsFromDictionary(*handle)? != 0 })
     }
 
     /// Checks if the current iterator is numeric.
@@ -160,7 +161,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorWordIsNumeric(*handle) != 0 })
+        Ok(unsafe { TessResultIteratorWordIsNumeric(*handle)? != 0 })
     }
 
     /// Checks if the current iterator is superscript.
@@ -173,7 +174,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorSymbolIsSuperscript(*handle) != 0 })
+        Ok(unsafe { TessResultIteratorSymbolIsSuperscript(*handle)? != 0 })
     }
 
     /// Checks if the current iterator is subscript.
@@ -186,7 +187,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorSymbolIsSubscript(*handle) != 0 })
+        Ok(unsafe { TessResultIteratorSymbolIsSubscript(*handle)? != 0 })
     }
 
     /// Checks if the current iterator is dropcap.
@@ -199,7 +200,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorSymbolIsDropcap(*handle) != 0 })
+        Ok(unsafe { TessResultIteratorSymbolIsDropcap(*handle)? != 0 })
     }
 
     /// Moves to the next iterator.
@@ -216,7 +217,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultIteratorNext(*handle, level as c_int) != 0 })
+        Ok(unsafe { TessResultIteratorNext(*handle, level as c_int)? != 0 })
     }
 
     /// Gets the current word from the iterator with its bounding box and confidence.
@@ -274,7 +275,7 @@ impl ResultIterator {
                 &mut top,
                 &mut right,
                 &mut bottom,
-            )
+            )?
         };
 
         if result == 0 {
@@ -297,7 +298,7 @@ impl ResultIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let choice_iter = unsafe { TessResultIteratorGetChoiceIterator(*handle) };
+        let choice_iter = unsafe { TessResultIteratorGetChoiceIterator(*handle)? };
         if choice_iter.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -309,14 +310,14 @@ impl ResultIterator {
 impl Drop for ResultIterator {
     fn drop(&mut self) {
         if let Ok(handle) = self.handle.lock() {
-            unsafe { TessResultIteratorDelete(*handle) };
+            // An exception cannot be reported from here.
+            let _ = unsafe { TessResultIteratorDelete(*handle) };
         }
     }
 }
 
 #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
-#[link(name = "tesseract")]
-extern "C" {
+tess_api! {
     pub fn TessResultIteratorDelete(handle: *mut c_void);
     pub fn TessResultIteratorGetUTF8Text(handle: *mut c_void, level: c_int) -> *mut c_char;
     pub fn TessResultIteratorConfidence(handle: *mut c_void, level: c_int) -> c_float;

@@ -53,8 +53,9 @@ bundled = ["cc", "cmake", "zip"]
 # on disk.
 download = ["reqwest", "dep:sha2"]
 # Link against a system-installed Tesseract (e.g. `brew install tesseract`)
-# instead of compiling the bundled sources.
-use-system-tesseract = ["pkg-config", "vcpkg"]
+# instead of compiling the bundled sources. `cc` compiles the wrappers that
+# catch C++ exceptions, against the headers of that Tesseract.
+use-system-tesseract = ["pkg-config", "vcpkg", "cc"]
 embed-tessdata = ["build-tesseract"]
 
 [workspace]
@@ -70,6 +71,11 @@ crate-type = ["lib"]
 
 [[bench]]
 name = "ocr_benchmark"
+harness = false
+
+# Without the harness, so that it runs on the main thread of the process.
+[[test]]
+name = "test_exceptions_main_thread"
 harness = false
 
 [[example]]
