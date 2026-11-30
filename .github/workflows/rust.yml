@@ -422,6 +422,14 @@ jobs:
           echo "Renamed Git's link.exe to link_git.exe"
         }
 
+    # Temporary, removed before this branch is merged.
+    - name: Diagnose the NEON link failure
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      timeout-minutes: 20
+      shell: pwsh
+      run: .github/scripts/diag-arm64-neon.ps1
+
     - name: Run tests
       run: cargo test --verbose
 
