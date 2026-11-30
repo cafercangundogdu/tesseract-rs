@@ -1039,21 +1039,305 @@ mod build_tesseract {
 
 #[cfg(feature = "use-system-tesseract")]
 mod system_tesseract {
+    use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
     /// Link against a system-installed Tesseract (Homebrew, libtesseract-dev,
-    /// etc.) instead of compiling the bundled sources.
+    /// vcpkg, etc.) instead of compiling the bundled sources. Returns the
+    /// directories that hold its headers.
     ///
-    /// Uses pkg-config to locate `tesseract.pc`; leptonica is pulled in
-    /// transitively via the `Requires:` entry. libtesseract is C++, so the
-    /// C++ standard library runtime is linked explicitly.
-    pub fn link_system_tesseract() {
-        pkg_config::Config::new()
-            .probe("tesseract")
-            .expect("use-system-tesseract requires the Tesseract development library (e.g. `brew install tesseract` or `apt install libtesseract-dev`)");
+    /// MSVC targets look in a vcpkg tree first and ask pkg-config when vcpkg
+    /// has no Tesseract. Every other target uses pkg-config to locate
+    /// `tesseract.pc`; leptonica is pulled in transitively via the
+    /// `Requires:` entry. libtesseract is C++, so the C++ standard library
+    /// runtime is linked explicitly.
+    pub fn link_system_tesseract() -> Vec<PathBuf> {
+        let include_paths = if crate::target_cfg("ENV") == "msvc" {
+            link_msvc()
+        } else {
+            pkg_config::Config::new()
+                .probe("tesseract")
+                .expect("use-system-tesseract requires the Tesseract development library (e.g. `brew install tesseract` or `apt install libtesseract-dev`)")
+                .include_paths
+        };
 
         crate::link_cxx_runtime();
         if matches!(crate::target_cfg("OS").as_str(), "linux" | "freebsd") {
             println!("cargo:rustc-link-lib=pthread");
         }
+        include_paths
+    }
+
+    /// Windows libraries that the static libraries of vcpkg's Tesseract port
+    /// and of its dependencies need. vcpkg records which ports a port depends
+    /// on, but not the system libraries, so they are listed here: the ones
+    /// that the `.pc` files of curl, libarchive and OpenSSL name with the
+    /// default features of the port. A library nothing uses costs nothing.
+    const VCPKG_SYSTEM_LIBS: &[&str] = &[
+        "advapi32", "bcrypt", "crypt32", "iphlpapi", "secur32", "user32", "uuid", "ws2_32",
+        "xmllite",
+    ];
+
+    /// vcpkg first, then pkg-config. When neither has Tesseract the build
+    /// stops with what both of them said.
+    fn link_msvc() -> Vec<PathBuf> {
+        let triplet = vcpkg_triplet();
+        let vcpkg_error = match link_vcpkg(&triplet) {
+            Ok(include_paths) => return include_paths,
+            Err(error) => error,
+        };
+        let pkg_config_error = match link_pkg_config_msvc() {
+            Ok(include_paths) => return include_paths,
+            Err(error) => error,
+        };
+
+        panic!(
+            "use-system-tesseract found no Tesseract.\n\nvcpkg: {}\n{}\npkg-config: {}",
+            vcpkg_error,
+            vcpkg_advice(&vcpkg_error, &triplet),
+            pkg_config_error
+        );
+    }
+
+    /// What to do about a failed vcpkg lookup, for the error message.
+    fn vcpkg_advice(error: &vcpkg::Error, triplet: &str) -> String {
+        match error {
+            // vcpkg was switched off on purpose.
+            vcpkg::Error::DisabledByEnv(_) => String::new(),
+            vcpkg::Error::RequiredEnvMissing(_) => format!(
+                "The triplet {} holds DLLs. Set VCPKGRS_DYNAMIC=1 to link against them.\n",
+                triplet
+            ),
+            _ => {
+                let root = match env::var_os("VCPKG_ROOT") {
+                    Some(root) => format!(
+                        "VCPKG_ROOT is {}. Install Tesseract for this build there:",
+                        Path::new(&root).display()
+                    ),
+                    None => "Set VCPKG_ROOT to a vcpkg directory and install Tesseract for \
+                             this build there:"
+                        .to_string(),
+                };
+                let mut advice = format!("{}\n\n    vcpkg install tesseract:{}\n", root, triplet);
+                let installed = installed_triplets();
+                if !installed.is_empty() {
+                    advice.push_str(&format!(
+                        "\nIt has Tesseract for: {}.\n\
+                         The triplet follows the C runtime of the build: \
+                         <arch>-windows-static with `-C target-feature=+crt-static`, \
+                         <arch>-windows-static-md without it, and <arch>-windows (DLLs) when \
+                         VCPKGRS_DYNAMIC is set. VCPKGRS_TRIPLET overrides it.\n",
+                        installed.join(", ")
+                    ));
+                }
+                advice
+            }
+        }
+    }
+
+    /// The vcpkg triplet to look in, chosen the way the `vcpkg` crate does,
+    /// so that every crate in a build that uses vcpkg reads the same tree:
+    /// `VCPKGRS_TRIPLET` when it is set, otherwise the static libraries that
+    /// match the C runtime of the build, or the DLLs with `VCPKGRS_DYNAMIC`.
+    fn vcpkg_triplet() -> String {
+        if let Some(triplet) = env::var("VCPKGRS_TRIPLET")
+            .ok()
+            .filter(|triplet| !triplet.is_empty())
+        {
+            return triplet;
+        }
+        let arch = match crate::target_cfg("ARCH").as_str() {
+            "x86_64" => "x64".to_string(),
+            "aarch64" => "arm64".to_string(),
+            arch => arch.to_string(),
+        };
+        let linkage = if crt_static() {
+            "-static"
+        } else if env::var_os("VCPKGRS_DYNAMIC").is_some() {
+            ""
+        } else {
+            "-static-md"
+        };
+        format!("{}-windows{}", arch, linkage)
+    }
+
+    /// Whether rustc links the static C runtime for this target
+    /// (`-C target-feature=+crt-static`).
+    fn crt_static() -> bool {
+        crate::target_cfg("FEATURE")
+            .split(',')
+            .any(|feature| feature == "crt-static")
+    }
+
+    /// Whether the libraries of a vcpkg triplet use the static C runtime.
+    /// `None` when the name does not say, as for a custom triplet.
+    fn triplet_crt_static(triplet: &str) -> Option<bool> {
+        let (_, linkage) = triplet.split_once("-windows")?;
+        match linkage.strip_suffix("-release").unwrap_or(linkage) {
+            "" | "-static-md" => Some(false),
+            "-static" => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Find the `tesseract` port for `triplet` and link it with every port
+    /// it depends on.
+    fn link_vcpkg(triplet: &str) -> Result<Vec<PathBuf>, vcpkg::Error> {
+        for var in [
+            "VCPKG_ROOT",
+            "VCPKGRS_TRIPLET",
+            "VCPKGRS_DYNAMIC",
+            "VCPKGRS_DISABLE",
+            "VCPKGRS_NO_TESSERACT",
+        ] {
+            println!("cargo:rerun-if-env-changed={}", var);
+        }
+
+        let library = vcpkg::Config::new()
+            .cargo_metadata(false)
+            .target_triplet(triplet)
+            .find_package("tesseract")?;
+
+        // Libraries built against the dynamic C runtime do not link into a
+        // program that uses the static one: the linker misses the `__imp_`
+        // symbols of the runtime. The other way round links, with a warning
+        // that cargo does not show, and leaves two C runtimes in the
+        // program. Only VCPKGRS_TRIPLET can cause either, the default
+        // follows the build.
+        if let Some(triplet_static) = triplet_crt_static(triplet) {
+            if triplet_static != crt_static() {
+                let (theirs, ours) = if triplet_static {
+                    ("static", "dynamic")
+                } else {
+                    ("dynamic", "static")
+                };
+                panic!(
+                    "The vcpkg triplet {} is built against the {} C runtime, but this build \
+                     links the {} one. Build {} `-C target-feature=+crt-static`, or choose \
+                     another triplet with VCPKGRS_TRIPLET.",
+                    triplet,
+                    theirs,
+                    ours,
+                    if triplet_static { "with" } else { "without" }
+                );
+            }
+        }
+
+        let mut tesseract = None;
+        for line in &library.cargo_metadata {
+            match line.strip_prefix("cargo:rustc-link-lib=") {
+                Some(name) if is_tesseract_lib(name) => tesseract = Some(name),
+                _ => println!("{}", line),
+            }
+        }
+        let tesseract = tesseract.unwrap_or_else(|| {
+            panic!(
+                "The vcpkg port tesseract for {} has no tesseract library among {:?}",
+                triplet, library.found_names
+            )
+        });
+        link_tesseract(tesseract, library.is_static);
+        for path in &library.found_libs {
+            if path.file_stem().is_some_and(|stem| stem == tesseract) {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+
+        if library.is_static {
+            for lib in VCPKG_SYSTEM_LIBS {
+                println!("cargo:rustc-link-lib={}", lib);
+            }
+        }
+        Ok(library.include_paths)
+    }
+
+    /// pkg-config for an MSVC target. The `pkg-config` crate would print the
+    /// link directives itself, but the Tesseract library needs the treatment
+    /// in `link_tesseract`.
+    fn link_pkg_config_msvc() -> Result<Vec<PathBuf>, pkg_config::Error> {
+        // The variables by which the `pkg-config` crate decides whether to
+        // ask for static libraries, in its order of precedence.
+        let vars = [
+            "TESSERACT_STATIC",
+            "TESSERACT_DYNAMIC",
+            "PKG_CONFIG_ALL_STATIC",
+            "PKG_CONFIG_ALL_DYNAMIC",
+        ];
+        for var in vars {
+            println!("cargo:rerun-if-env-changed={}", var);
+        }
+        let statik = vars
+            .iter()
+            .find(|var| env::var_os(var).is_some())
+            .is_some_and(|var| var.ends_with("_STATIC"));
+
+        let library = pkg_config::Config::new()
+            .statik(statik)
+            .cargo_metadata(false)
+            .probe("tesseract")?;
+        for path in &library.link_paths {
+            println!("cargo:rustc-link-search=native={}", path.display());
+        }
+        for name in &library.libs {
+            if is_tesseract_lib(name) {
+                link_tesseract(name, statik);
+            } else {
+                println!("cargo:rustc-link-lib={}", name);
+            }
+        }
+        Ok(library.include_paths)
+    }
+
+    /// Whether `name` is the Tesseract library: `tesseract`, or `tesseract55`
+    /// as an MSVC build of Tesseract 5.5 calls it.
+    fn is_tesseract_lib(name: &str) -> bool {
+        name.strip_prefix("tesseract")
+            .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit()))
+    }
+
+    /// Link the Tesseract library called `name`.
+    ///
+    /// The `#[link(name = "tesseract")]` attributes in `src/` make the linker
+    /// look for `tesseract.lib`, and without a `kind` they declare the
+    /// functions as DLL imports. An MSVC build of Tesseract has no library of
+    /// that name, and a static library has no import symbols. `NAME:RENAME`
+    /// together with a kind replaces both in all of the attributes.
+    fn link_tesseract(name: &str, statik: bool) {
+        let kind = if statik { "static" } else { "dylib" };
+        println!("cargo:rustc-link-lib={}=tesseract:{}", kind, name);
+    }
+
+    /// Triplets for which the vcpkg tree at `VCPKG_ROOT` has a Tesseract
+    /// library. Only used to explain a failed lookup.
+    fn installed_triplets() -> Vec<String> {
+        let Some(root) = env::var_os("VCPKG_ROOT") else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(Path::new(&root).join("installed")) else {
+            return Vec::new();
+        };
+        let mut triplets: Vec<String> = entries
+            .flatten()
+            .filter(|entry| has_tesseract_lib(&entry.path().join("lib")))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        triplets.sort();
+        triplets
+    }
+
+    fn has_tesseract_lib(lib_dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(lib_dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.extension().is_some_and(|extension| extension == "lib")
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(is_tesseract_lib)
+        })
     }
 }
 

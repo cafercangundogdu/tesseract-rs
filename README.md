@@ -44,7 +44,8 @@ Any language from the top level of [tessdata_best](https://github.com/tesseract-
 
 Instead of compiling the bundled Tesseract/Leptonica sources (minutes), you
 can link against a system-installed Tesseract with the `use-system-tesseract`
-feature. The build then locates `tesseract.pc` via pkg-config:
+feature. The build then locates `tesseract.pc` via pkg-config, or on Windows
+the `tesseract` port of vcpkg:
 
 ```toml
 [dependencies]
@@ -57,10 +58,71 @@ brew install tesseract
 
 # Debian/Ubuntu
 sudo apt install libtesseract-dev libleptonica-dev
+
+# Windows (MSVC), see below
+vcpkg install tesseract:x64-windows-static-md
 ```
 
 `TESSDATA_PREFIX` or a tessdata directory passed to `init()` is still used to
-locate language data.
+locate language data. A system build downloads no traineddata, so
+`default_tessdata_dir()` names a directory that nothing was put into. To run
+the tests of this crate in system mode, set `TESSDATA_PREFIX` to a directory
+that holds `eng.traineddata` and `tur.traineddata`.
+
+The bindings declare functions that Tesseract has had since 5.4
+(`TessBaseAPIGetGradient`, `TessPAGERendererCreate`); older 5.x releases lack
+them. CI runs the tests against the Tesseract that Ubuntu, Homebrew and vcpkg
+ship, currently 5.5.
+
+### Windows
+
+On MSVC targets the build first looks for the `tesseract` port in a
+[vcpkg](https://vcpkg.io) installation. It links the port together with the
+ports it depends on (Leptonica, the image libraries, libarchive, curl and
+their dependencies) and the Windows libraries those need:
+
+```powershell
+vcpkg install tesseract:x64-windows-static-md
+$env:VCPKG_ROOT = "C:\path\to\vcpkg"
+cargo build
+```
+
+The triplet has to match the C runtime of the Rust build. It is chosen the
+way the [`vcpkg` crate](https://docs.rs/vcpkg) chooses it, so other crates
+that take their libraries from vcpkg look in the same place:
+
+| Build | Triplet | Linked |
+| --- | --- | --- |
+| default | `x64-windows-static-md` | static libraries, C runtime from DLLs |
+| `-C target-feature=+crt-static` | `x64-windows-static` | static libraries, static C runtime |
+| `VCPKGRS_DYNAMIC=1` | `x64-windows` | Tesseract and its dependencies as DLLs |
+
+The names start with `arm64` on `aarch64-pc-windows-msvc` and with `x86` on
+32-bit targets. `VCPKGRS_TRIPLET` names a triplet directly. The build stops
+if that name says the triplet is built against another C runtime than the
+Rust code. Without that the link would fail in one direction, and in the
+other it would succeed and leave two C runtimes in the program. A triplet
+with a name of its own is not checked. `VCPKGRS_DISABLE=1` skips vcpkg.
+
+With `VCPKGRS_DYNAMIC` the DLLs are copied into cargo's build directory, where
+`cargo run` and `cargo test` find them. A program you ship needs them next to
+its executable.
+
+vcpkg is found through `VCPKG_ROOT`, or through the user-wide integration
+that `vcpkg integrate install` sets up. A Visual Studio developer prompt can
+set `VCPKG_ROOT` to the vcpkg that comes with Visual Studio, so set it again
+there if yours is another one. On GitHub's Windows runners vcpkg is in
+`VCPKG_INSTALLATION_ROOT`. Only the `installed` directory of that vcpkg is
+read. A `vcpkg_installed` directory that vcpkg creates next to a `vcpkg.json`
+manifest is not found.
+
+When vcpkg has no Tesseract for the triplet, the build asks pkg-config as on
+the other platforms. pkg-config does not say whether a `.lib` is a static
+library, so set `TESSERACT_STATIC=1` or `PKG_CONFIG_ALL_STATIC=1` when it is.
+The `tesseract.pc` that vcpkg installs leaves out libarchive and curl, which
+is why a static vcpkg tree only links through the vcpkg lookup. If both
+lookups fail, the error shows the `vcpkg install` command for the triplet of
+the build.
 
 ## Command-line tool
 
@@ -107,6 +169,7 @@ The following environment variables affect the build and test process:
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: `eng,tur`)
 - `TESSERACT_RS_LEPTONICA_SRC`, `TESSERACT_RS_TESSERACT_SRC`: Absolute path of a source directory or zip archive to build from instead of downloading (see [Building without network access](#building-without-network-access))
 - `TESSERACT_RS_SKIP_TESSDATA`: Set to `1` to download no traineddata during the build. With `embed-tessdata` the languages to embed must then already be in the `tessdata` directory
+- `VCPKG_ROOT`, `VCPKGRS_TRIPLET`, `VCPKGRS_DYNAMIC`, `VCPKGRS_DISABLE`: Where and how `use-system-tesseract` looks for Tesseract in vcpkg on Windows (see [Windows](#windows))
 
 ### Test Variables
 

@@ -487,6 +487,135 @@ jobs:
         cargo build --target aarch64-pc-windows-msvc --verbose
         cargo build --target aarch64-pc-windows-msvc -p tesseract-rs-cli --verbose
 
+  # use-system-tesseract on MSVC, with Tesseract from the vcpkg of the runner
+  # image. The build script picks the triplet from the C runtime: static-md by
+  # default, static with +crt-static, and the DLLs with VCPKGRS_DYNAMIC.
+  system-vcpkg:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            triplet: x64-windows-static-md
+          - os: windows-latest
+            triplet: x64-windows-static
+            rustflags: -C target-feature=+crt-static
+          - os: windows-latest
+            triplet: x64-windows
+          - os: windows-11-arm
+            triplet: arm64-windows-static-md
+    env:
+      RUSTC_WRAPPER: ""
+      # rustdoc builds the doctests and does not read RUSTFLAGS.
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      RUSTDOCFLAGS: ${{ matrix.rustflags }}
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Fix Windows linking (Rename Git's link.exe)
+      shell: pwsh
+      run: |
+        $gitLinkPath = "C:\Program Files\Git\usr\bin\link.exe"
+        if (Test-Path $gitLinkPath) {
+          Rename-Item $gitLinkPath -NewName "link_git.exe" -Force
+          echo "Renamed Git's link.exe to link_git.exe"
+        }
+
+    # vcpkg keeps what it has built as archives in VCPKG_DEFAULT_BINARY_CACHE
+    # and unpacks them from there the next time. An archive is only reused
+    # with the same compiler and the same ports, and both come with the runner
+    # image, so its version is the cache key.
+    - name: Set up vcpkg
+      id: vcpkg
+      shell: pwsh
+      run: |
+        $archives = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
+        New-Item -ItemType Directory -Force $archives | Out-Null
+        "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+        "VCPKG_DEFAULT_BINARY_CACHE=$archives" >> $env:GITHUB_ENV
+        "archives=$archives" >> $env:GITHUB_OUTPUT
+        "key=vcpkg-${{ matrix.triplet }}-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+    - name: Restore the vcpkg archives
+      id: vcpkg-archives
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.vcpkg.outputs.archives }}
+        key: ${{ steps.vcpkg.outputs.key }}
+
+    # Without the archives this compiles Tesseract and everything it depends
+    # on, which takes about half an hour.
+    - name: Install Tesseract
+      shell: pwsh
+      run: |
+        $ports = @("tesseract:${{ matrix.triplet }}")
+        # For the step below that goes through pkg-config.
+        if ("${{ matrix.triplet }}" -eq 'x64-windows') { $ports += 'pkgconf:x64-windows' }
+        & "$env:VCPKG_ROOT\vcpkg.exe" install @ports
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # Saved here and not at the end of the job, so that a failing test does
+    # not throw the compiled libraries away.
+    - name: Save the vcpkg archives
+      if: steps.vcpkg-archives.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.vcpkg.outputs.archives }}
+        key: ${{ steps.vcpkg.outputs.key }}
+
+    - name: Link the DLLs
+      if: matrix.triplet == 'x64-windows'
+      shell: pwsh
+      run: |
+        "VCPKGRS_DYNAMIC=1" >> $env:GITHUB_ENV
+
+    # System mode downloads no traineddata. The tests read eng and tur from
+    # TESSDATA_PREFIX.
+    - name: Fetch traineddata
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/tessdata"
+        for lang in eng tur; do
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tessdata/$lang.traineddata" \
+            "https://github.com/tesseract-ocr/tessdata_best/raw/main/$lang.traineddata"
+        done
+        echo "TESSDATA_PREFIX=$RUNNER_TEMP/tessdata" >> "$GITHUB_ENV"
+
+    - name: Run tests
+      run: cargo test --no-default-features --features use-system-tesseract --verbose
+
+    - name: Build the command-line tool
+      run: cargo build -p tesseract-rs-cli --no-default-features --features use-system-tesseract --verbose
+
+    # When vcpkg has no Tesseract the build script asks pkg-config. Nothing
+    # copies the DLLs to where the tests find them then, so they go on PATH.
+    - name: Run tests with pkg-config in place of vcpkg
+      if: matrix.triplet == 'x64-windows'
+      shell: pwsh
+      env:
+        VCPKGRS_DISABLE: 1
+      run: |
+        $prefix = "$env:VCPKG_ROOT\installed\x64-windows"
+        $env:PKG_CONFIG = "$prefix\tools\pkgconf\pkgconf.exe"
+        $env:PKG_CONFIG_PATH = "$prefix\lib\pkgconfig"
+        $env:PATH = "$prefix\bin;$env:PATH"
+        cargo test --no-default-features --features use-system-tesseract --test test_e2e --verbose
+
+    # dumpbin is only on PATH inside the developer environment, which also
+    # points VCPKG_ROOT at the vcpkg of Visual Studio.
+    - name: Setup MSVC environment
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+
+    - name: Check what the command-line tool links
+      shell: pwsh
+      run: .github/scripts/check-system-linkage.ps1 -Exe target\debug\tesseract-rs.exe -Triplet ${{ matrix.triplet }}
+
   # use-system-tesseract with the Tesseract of the system's package manager,
   # found through pkg-config.
   system-packages:

@@ -39,6 +39,7 @@ zip = { version = "9.0.5", default-features = false, features = [
     "deflate",
 ], optional = true }
 pkg-config = { version = "0.3.34", optional = true }
+vcpkg = { version = "0.2.15", optional = true }
 
 
 [features]
@@ -47,7 +48,7 @@ build-tesseract = ["cc", "glob", "cmake", "reqwest", "zip"]
 # Link against a system-installed Tesseract (e.g. `brew install tesseract`)
 # instead of compiling the bundled sources. Implies `build-tesseract` so the
 # FFI layer (which is gated on it) is always compiled.
-use-system-tesseract = ["pkg-config", "build-tesseract"]
+use-system-tesseract = ["pkg-config", "vcpkg", "build-tesseract"]
 embed-tessdata = ["build-tesseract"]
 
 [workspace]
