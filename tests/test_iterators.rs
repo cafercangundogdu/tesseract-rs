@@ -65,7 +65,7 @@ fn test_result_iterator_confidence() {
         .confidence(TessPageIteratorLevel::RIL_WORD)
         .expect("confidence failed");
     assert!(
-        conf >= 0.0 && conf <= 100.0,
+        (0.0..=100.0).contains(&conf),
         "Word confidence should be 0-100, got {}",
         conf
     );
@@ -80,7 +80,7 @@ fn test_result_iterator_confidence_block_level() {
         .confidence(TessPageIteratorLevel::RIL_BLOCK)
         .expect("confidence at block level failed");
     assert!(
-        conf >= 0.0 && conf <= 100.0,
+        (0.0..=100.0).contains(&conf),
         "Block confidence should be 0-100, got {}",
         conf
     );
@@ -232,7 +232,7 @@ fn test_result_iterator_get_word_with_bounds() {
         bottom
     );
     assert!(
-        confidence >= 0.0 && confidence <= 100.0,
+        (0.0..=100.0).contains(&confidence),
         "Confidence should be 0-100, got {}",
         confidence
     );
@@ -268,7 +268,7 @@ fn test_result_iterator_get_current_word() {
         bottom
     );
     assert!(
-        confidence >= 0.0 && confidence <= 100.0,
+        (0.0..=100.0).contains(&confidence),
         "Confidence should be 0-100, got {}",
         confidence
     );
@@ -645,11 +645,9 @@ fn test_iterator_word_bounding_boxes_are_ordered() {
             break;
         }
 
-        if prev_left.is_some() && !first {
-            // Limit iterations for safety
-            if prev_left.unwrap() > 10000 {
-                break;
-            }
+        // Limit iterations for safety
+        if !first && prev_left.is_some_and(|left| left > 10000) {
+            break;
         }
     }
 

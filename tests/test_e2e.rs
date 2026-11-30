@@ -210,7 +210,7 @@ fn test_e2e_full_pipeline() {
     // Get word confidences
     let confidences = api.all_word_confidences().unwrap();
     assert!(!confidences.is_empty());
-    assert!(confidences.iter().all(|&c| c >= 0 && c <= 100));
+    assert!(confidences.iter().all(|&c| (0..=100).contains(&c)));
 
     // Iterate words
     api.recognize().unwrap();

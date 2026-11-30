@@ -36,7 +36,8 @@ jobs:
     
     - name: Run clippy
       run: |
-        cargo clippy -- -D warnings
+        cargo clippy --all-targets -- -D warnings
+        cargo clippy --all-targets --features embed-tessdata -- -D warnings
         cargo clippy -p tesseract-rs-cli -- -D warnings
       env:
         RUSTC_WRAPPER: ""
@@ -133,7 +134,9 @@ jobs:
         RUSTC_WRAPPER: ""
 
     - name: Run tests (embedded tessdata)
-      run: cargo test --features embed-tessdata --test embedded_test --verbose
+      run: |
+        cargo test --features embed-tessdata --test embedded_test --verbose
+        cargo test --features embed-tessdata --doc --verbose
       env:
         # heb is not one of the default languages, so on a cold cache this
         # also covers the on-demand tessdata download.
