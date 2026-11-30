@@ -973,6 +973,28 @@ jobs:
         TESSERACT_RS_TESSDATA_LANGUAGES: eng,deu
         TESSERACT_RS_TESSDATA_VARIANT: fast
 
+    # Reuses the libraries as well. The sources and the traineddata are
+    # downloaded again, from a directory that scripts/fill-mirror.sh fills
+    # and a local server offers.
+    - name: Build from a mirror
+      run: |
+        set -o pipefail
+        scripts/fill-mirror.sh "$RUNNER_TEMP/mirror"
+        python3 -m http.server 8000 --bind 127.0.0.1 --directory "$RUNNER_TEMP/mirror" &
+        until curl -fs -o /dev/null http://127.0.0.1:8000/; do sleep 1; done
+        rm -r "$TESSERACT_RS_CACHE_DIR"/build/*/third_party
+        cargo build 2>&1 | tee "$RUNNER_TEMP/mirror.log"
+        for file in leptonica tesseract eng.traineddata tur.traineddata; do
+          grep -F "Downloading $file from http://127.0.0.1:8000/" "$RUNNER_TEMP/mirror.log"
+        done
+        if grep -E 'Downloading .* from https://' "$RUNNER_TEMP/mirror.log"; then
+          exit 1
+        fi
+        test -f "$TESSERACT_RS_CACHE_DIR/tessdata/eng.traineddata"
+      env:
+        TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
+        TESSERACT_RS_MIRROR: http://127.0.0.1:8000
+
     - name: Build without a writable home directory
       run: |
         set -o pipefail

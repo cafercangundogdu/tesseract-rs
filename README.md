@@ -170,6 +170,7 @@ The following environment variables affect the build and test process:
 - `TESSERACT_RS_TESSDATA_VARIANT`: The models to download: `best` (default), `fast` or `standard` (see [Languages and models](#languages-and-models))
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: the languages in `TESSERACT_RS_TESSDATA_LANGUAGES`)
 - `TESSERACT_RS_LEPTONICA_SRC`, `TESSERACT_RS_TESSERACT_SRC`: Absolute path of a source directory or zip archive to build from instead of downloading (see [Building without network access](#building-without-network-access))
+- `TESSERACT_RS_MIRROR`: Base URL of a mirror that every download is tried from first (see [Download locations and mirrors](#download-locations-and-mirrors))
 - `TESSERACT_RS_SKIP_TESSDATA`: Set to `1` to download no traineddata during the build. With `embed-tessdata` the languages to embed must then already be in the `tessdata` directory
 - `VCPKG_ROOT`, `VCPKGRS_TRIPLET`, `VCPKGRS_DYNAMIC`, `VCPKGRS_DISABLE`: Where and how `use-system-tesseract` looks for Tesseract in vcpkg on Windows (see [Windows](#windows))
 
@@ -487,7 +488,7 @@ fn load_test_image(filename: &str) -> Result<(Vec<u8>, u32, u32), Box<dyn Error>
 
 ## Building
 
-The crate will automatically download and compile Tesseract and Leptonica during the build process. This may take some time on the first build, but subsequent builds will use the cached libraries. A download that fails on a network error, a timeout or a server error is tried up to four times before the build stops.
+The crate will automatically download and compile Tesseract and Leptonica during the build process. This may take some time on the first build, but subsequent builds will use the cached libraries. A download that fails on a network error, a timeout or a server error is tried up to four times, and after that from a second location, before the build stops.
 
 To clean the cache and force a rebuild:
 
@@ -521,6 +522,42 @@ A download that does not match is deleted, and the build stops with the expected
 What is already on disk is not checked: sources named by `TESSERACT_RS_LEPTONICA_SRC` and `TESSERACT_RS_TESSERACT_SRC`, a source directory that exists in the cache (`build/<crate version>/third_party/leptonica` and `tesseract`), and `<lang>.traineddata` files that exist in the tessdata directory. Whoever places them there, for example a packager who fills the cache before the build, decides what they contain.
 
 `scripts/source-digest.py` prints the digest for a source archive or an unpacked tree, and `scripts/update-tessdata-checksums.sh` regenerates the traineddata list.
+
+### Download locations and mirrors
+
+Each file has more than one location, and the build tries them in order. It moves on to the next one when a location still fails after four attempts, when it answers with a status such as 404 or 403, and when its file fails the verification. Every download is verified, so it does not matter which location delivers a file. When all of them fail, the message lists each location with its reason.
+
+| Download | Locations |
+| --- | --- |
+| Sources | `github.com/<owner>/<project>/archive/refs/tags/<version>.zip`, then the same archive from `codeload.github.com`, the host that URL redirects to |
+| Traineddata | `raw.githubusercontent.com`, then `cdn.jsdelivr.net` |
+
+jsDelivr serves no file above 20 MB. All models of the `best` and `fast` variants are smaller. In the `standard` variant `chi_sim`, `chi_tra`, `deu_latf`, `eng`, `fin`, `jpn` and `nld` are larger and have the first location only.
+
+`TESSERACT_RS_MIRROR` names a base URL that is tried before these, for example a file server in a company network:
+
+```sh
+TESSERACT_RS_MIRROR=https://files.example.com/tesseract-rs cargo build
+```
+
+The build requests these paths below the base URL:
+
+```
+leptonica-<version>.zip
+tesseract-<version>.zip
+tessdata_best/<lang>.traineddata
+tessdata_fast/<lang>.traineddata
+tessdata/<lang>.traineddata
+```
+
+The archives are the ones GitHub generates for the release tags. The traineddata directories carry the names of the repositories, so the `standard` models are in `tessdata`. `scripts/fill-mirror.sh` downloads the versions this crate pins into a directory with that layout and checks them. It takes the traineddata selection from the same variables as the build:
+
+```sh
+scripts/fill-mirror.sh /srv/www/tesseract-rs
+TESSERACT_RS_TESSDATA_VARIANT=fast TESSERACT_RS_TESSDATA_LANGUAGES=eng,deu scripts/fill-mirror.sh /srv/www/tesseract-rs
+```
+
+Any static file server can serve the directory. Files from a mirror are verified like every other download, and a file the mirror does not have or that does not match comes from the built-in locations.
 
 ### Building without network access
 
