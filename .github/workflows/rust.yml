@@ -947,6 +947,10 @@ jobs:
         cargo test --verbose
         test -f "$TESSERACT_RS_CACHE_DIR/tessdata/eng.traineddata"
         test ! -e "$HOME/.tesseract-rs"
+        # The digest of the downloaded sources is recorded next to them.
+        for name in leptonica tesseract; do
+          grep -F "\"$(cat "$TESSERACT_RS_CACHE_DIR"/build/*/third_party/$name.digest)\"" build.rs
+        done
       env:
         TESSERACT_RS_CACHE_DIR: ${{ runner.temp }}/tesseract-rs-cache
 

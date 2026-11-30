@@ -536,6 +536,8 @@ A download that does not match is deleted, and the build stops with the expected
 
 What is already on disk is not checked: sources named by `TESSERACT_RS_LEPTONICA_SRC` and `TESSERACT_RS_TESSERACT_SRC`, a source directory that exists in the cache (`build/<crate version>/third_party/leptonica` and `tesseract`), and `<lang>.traineddata` files that exist in the tessdata directory. Whoever places them there, for example a packager who fills the cache before the build, decides what they contain.
 
+A source directory that the build downloaded itself is the exception. The build records the digest of what it unpacked in a file next to the directory, `third_party/leptonica.digest` and `third_party/tesseract.digest`. When a later build pins another digest, because the bundled version changed while the crate version did not, it downloads the sources again and compiles the libraries anew. A directory without that file is used as it is.
+
 `scripts/source-digest.py` prints the digest for a source archive or an unpacked tree, and `scripts/update-tessdata-checksums.sh` regenerates the traineddata list.
 
 ### Download locations and mirrors
