@@ -457,38 +457,33 @@ fn test_page_iterator_orientation() {
     let api = create_api_with_image();
     api.recognize().expect("recognize failed");
     let pi = api.analyse_layout().expect("analyse_layout failed");
-    let result = pi.orientation();
-    match result {
-        Ok((orientation, writing_direction, textline_order, deskew_angle)) => {
-            // For normal left-to-right English text
-            assert_eq!(
-                orientation,
-                tesseract_rs::TessOrientation::ORIENTATION_PAGE_UP,
-                "Orientation should be PAGE_UP for normal text, got {:?}",
-                orientation
-            );
-            assert_eq!(
-                writing_direction,
-                tesseract_rs::TessWritingDirection::WRITING_DIRECTION_LEFT_TO_RIGHT,
-                "Writing direction should be LTR for English text, got {:?}",
-                writing_direction
-            );
-            assert_eq!(
-                textline_order,
-                tesseract_rs::TessTextlineOrder::TEXTLINE_ORDER_TOP_TO_BOTTOM,
-                "Textline order should be top-to-bottom, got {:?}",
-                textline_order
-            );
-            assert!(
-                deskew_angle.is_finite(),
-                "Deskew angle should be finite, got {}",
-                deskew_angle
-            );
-        }
-        Err(_) => {
-            // orientation() may fail on some Tesseract builds; acceptable
-        }
-    }
+    // The C function returns nothing, so there is no failure to report.
+    let (orientation, writing_direction, textline_order, deskew_angle) =
+        pi.orientation().expect("orientation failed");
+    // For normal left-to-right English text
+    assert_eq!(
+        orientation,
+        tesseract_rs::TessOrientation::ORIENTATION_PAGE_UP,
+        "Orientation should be PAGE_UP for normal text, got {:?}",
+        orientation
+    );
+    assert_eq!(
+        writing_direction,
+        tesseract_rs::TessWritingDirection::WRITING_DIRECTION_LEFT_TO_RIGHT,
+        "Writing direction should be LTR for English text, got {:?}",
+        writing_direction
+    );
+    assert_eq!(
+        textline_order,
+        tesseract_rs::TessTextlineOrder::TEXTLINE_ORDER_TOP_TO_BOTTOM,
+        "Textline order should be top-to-bottom, got {:?}",
+        textline_order
+    );
+    assert!(
+        deskew_angle.is_finite(),
+        "Deskew angle should be finite, got {}",
+        deskew_angle
+    );
 }
 
 #[test]
@@ -496,19 +491,12 @@ fn test_page_iterator_paragraph_info() {
     let api = create_api_with_image();
     api.recognize().expect("recognize failed");
     let pi = api.analyse_layout().expect("analyse_layout failed");
-    let result = pi.paragraph_info();
-    match result {
-        Ok((justification, is_list_item, is_crown, first_line_indent)) => {
-            // Just verify the values are sane
-            let _ = justification; // any justification is valid
-            let _ = is_list_item;
-            let _ = is_crown;
-            let _ = first_line_indent;
-        }
-        Err(_) => {
-            // paragraph_info() may fail on some builds; acceptable
-        }
-    }
+    // As for orientation(): the C function has no way to fail.
+    let (_justification, is_list_item, is_crown, _first_line_indent) =
+        pi.paragraph_info().expect("paragraph_info failed");
+    // The sample is one plain paragraph.
+    assert!(!is_list_item, "the sample text is not a list item");
+    assert!(!is_crown, "the sample text starts its paragraph");
 }
 
 #[test]
