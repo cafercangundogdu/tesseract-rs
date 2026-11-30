@@ -193,7 +193,7 @@ impl Drop for TessResultRenderer {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 #[link(name = "tesseract")]
 extern "C" {
     pub fn TessTextRendererCreate(outputbase: *const c_char) -> *mut c_void;

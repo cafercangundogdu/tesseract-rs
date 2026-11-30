@@ -314,7 +314,7 @@ impl Drop for ResultIterator {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 #[link(name = "tesseract")]
 extern "C" {
     pub fn TessResultIteratorDelete(handle: *mut c_void);

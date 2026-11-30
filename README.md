@@ -40,6 +40,18 @@ TESSERACT_EMBED_LANGUAGES=eng,fra,deu cargo build --features embed-tessdata
 
 Any language from the top level of [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) (`deu`, `chi_sim`, ...) can be listed, or of the repository selected with `TESSERACT_RS_TESSDATA_VARIANT`. Files that are not in the tessdata directory yet are downloaded during the build, and the build fails if a listed language cannot be found. To embed your own model, place `<name>.traineddata` in the tessdata directory and list `<name>`.
 
+### Cargo features
+
+| Feature | Effect |
+| --- | --- |
+| `build-tesseract` (default) | `bundled` and `download` together |
+| `bundled` | Compiles the bundled Leptonica and Tesseract sources. Without `download` the sources and the traineddata have to be on disk (see [Building without network access](#building-without-network-access)) |
+| `download` | Lets the build download the sources and the traineddata that are not on disk |
+| `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets |
+| `embed-tessdata` | Embeds traineddata in the binary. Enables `build-tesseract` |
+
+One of `bundled` and `use-system-tesseract` has to be enabled.
+
 ## Using a system-installed Tesseract
 
 Instead of compiling the bundled Tesseract/Leptonica sources (minutes), you
@@ -73,6 +85,9 @@ The bindings declare functions that Tesseract has had since 5.4
 (`TessBaseAPIGetGradient`, `TessPAGERendererCreate`); older 5.x releases lack
 them. CI runs the tests against the Tesseract that Ubuntu, Homebrew and vcpkg
 ship, currently 5.5.
+
+With `default-features = false` the build script depends on the `pkg-config`
+and `vcpkg` crates only. CMake and the HTTP client are not compiled.
 
 ### Windows
 
@@ -577,6 +592,15 @@ The bindings are written against Leptonica 1.87.0 and Tesseract 5.5.5. Other ver
 Libraries built from supplied sources are cached separately from the ones built from the downloaded sources. Run a build with `CARGO_CLEAN=1` after changing what the variables point to.
 
 A build that has no writable home directory either can set `TESSERACT_RS_CACHE_DIR`, or leave the cache in cargo's `OUT_DIR` (see [Cache and Data Directories](#cache-and-data-directories)).
+
+A build that never downloads can leave out the `download` feature. The HTTP client and its TLS stack, most of the build script's dependencies, are not compiled then:
+
+```toml
+[dependencies]
+tesseract-rs = { version = "0.5.1", default-features = false, features = ["bundled"] }
+```
+
+Without `download` the sources have to be named by the two variables or be in the cache directory already, as `build/<crate version>/third_party/leptonica` and `tesseract`. The traineddata has to be in the tessdata directory, unless `TESSERACT_RS_SKIP_TESSDATA` is set. When something is missing the build stops and says what it is and how to supply it.
 
 ### Static C runtime on Windows
 

@@ -22,7 +22,6 @@ rust-version = "1.88"
 exclude = ["tessdata/*", "third_party/*", "cli/*"]
 
 [dependencies]
-libc = "0.2.186"
 thiserror = "2.0.21"
 
 [dev-dependencies]
@@ -32,7 +31,6 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 
 [build-dependencies]
 cc = { version = "1.12.0", optional = true }
-glob = { version = "0.3.3", optional = true }
 cmake = { version = "0.1.58", optional = true }
 reqwest = { version = "0.13.5", features = ["blocking"], optional = true }
 zip = { version = "9.0.5", default-features = false, features = [
@@ -45,11 +43,18 @@ vcpkg = { version = "0.2.15", optional = true }
 
 [features]
 default = ["build-tesseract"]
-build-tesseract = ["cc", "glob", "cmake", "reqwest", "zip", "dep:sha2"]
+# Compile the bundled sources and download what is missing. This is `bundled`
+# and `download` together.
+build-tesseract = ["bundled", "download"]
+# Compile the bundled Leptonica and Tesseract sources. Without `download` the
+# sources and the traineddata have to be on disk.
+bundled = ["cc", "cmake", "zip"]
+# Let the build script download the sources and the traineddata that are not
+# on disk.
+download = ["reqwest", "dep:sha2"]
 # Link against a system-installed Tesseract (e.g. `brew install tesseract`)
-# instead of compiling the bundled sources. Implies `build-tesseract` so the
-# FFI layer (which is gated on it) is always compiled.
-use-system-tesseract = ["pkg-config", "vcpkg", "build-tesseract"]
+# instead of compiling the bundled sources.
+use-system-tesseract = ["pkg-config", "vcpkg"]
 embed-tessdata = ["build-tesseract"]
 
 [workspace]

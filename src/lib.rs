@@ -1,4 +1,7 @@
-#![cfg_attr(not(feature = "build-tesseract"), allow(unused_variables, dead_code))]
+#![cfg_attr(
+    not(any(feature = "bundled", feature = "use-system-tesseract")),
+    allow(unused_variables, dead_code)
+)]
 #![allow(clippy::arc_with_non_send_sync)]
 #![allow(clippy::type_complexity)]
 #![allow(clippy::new_without_default)]

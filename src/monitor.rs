@@ -58,7 +58,7 @@ impl Drop for TessMonitor {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 #[link(name = "tesseract")]
 extern "C" {
     pub fn TessMonitorCreate() -> *mut c_void;

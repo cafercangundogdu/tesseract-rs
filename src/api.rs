@@ -17,7 +17,7 @@ pub struct TesseractConfiguration {
 }
 
 /// Main interface to the Tesseract OCR engine.
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 pub struct TesseractAPI {
     /// Handle to the Tesseract engine.
     pub handle: Arc<Mutex<*mut c_void>>,
@@ -27,7 +27,7 @@ pub struct TesseractAPI {
 unsafe impl Send for TesseractAPI {}
 unsafe impl Sync for TesseractAPI {}
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 impl TesseractAPI {
     /// Creates a new instance of the Tesseract API.
     ///
@@ -1446,7 +1446,7 @@ impl TesseractAPI {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 impl Drop for TesseractAPI {
     /// Drops the TesseractAPI instance.
     fn drop(&mut self) {
@@ -1461,7 +1461,7 @@ impl Drop for TesseractAPI {
     }
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 #[link(name = "tesseract")]
 extern "C" {
     fn TessBaseAPIMeanTextConf(handle: *mut c_void) -> c_int;

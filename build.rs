@@ -1,19 +1,19 @@
 #![allow(clippy::uninlined_format_args)]
-// When both `build-tesseract` and `use-system-tesseract` are enabled, the
+// When both `bundled` and `use-system-tesseract` are enabled, the
 // bundled-build module is compiled (it hosts shared helpers) but its build
 // entry point is not called — silence the resulting dead-code warnings.
 #![cfg_attr(
-    all(feature = "build-tesseract", feature = "use-system-tesseract"),
+    all(feature = "bundled", feature = "use-system-tesseract"),
     allow(dead_code)
 )]
 
 // Shared with the library, which uses it for `default_tessdata_dir()`.
-#[cfg(feature = "build-tesseract")]
+#[cfg(feature = "bundled")]
 #[path = "src/cache_dir.rs"]
 mod cache_dir;
 
 // Generated, with one line per file. rustfmt would spread each over four.
-#[cfg(feature = "build-tesseract")]
+#[cfg(all(feature = "bundled", feature = "download"))]
 #[rustfmt::skip]
 #[path = "build/tessdata_checksums.rs"]
 mod tessdata_checksums;
@@ -21,7 +21,7 @@ mod tessdata_checksums;
 /// A `CARGO_CFG_TARGET_*` value, for example `target_cfg("OS")`. These
 /// describe the target, whereas `cfg!` in a build script describes the
 /// machine the script runs on.
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 fn target_cfg(name: &str) -> String {
     std::env::var(format!("CARGO_CFG_TARGET_{}", name)).unwrap_or_default()
 }
@@ -32,7 +32,7 @@ fn target_cfg(name: &str) -> String {
 /// library, and an empty value links none. Without them it is libc++ on
 /// Apple platforms, FreeBSD and OpenBSD, the shared libc++ of the NDK on
 /// Android, nothing on MSVC and libstdc++ everywhere else.
-#[cfg(feature = "build-tesseract")]
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
 fn link_cxx_runtime() {
     let target = std::env::var("TARGET").unwrap_or_default();
     let vars = [
@@ -84,7 +84,7 @@ enum TessdataVariant {
 
 impl TessdataVariant {
     /// The repository of github.com/tesseract-ocr that holds the files.
-    #[cfg(feature = "build-tesseract")]
+    #[cfg(all(feature = "bundled", feature = "download"))]
     fn repository(self) -> &'static str {
         match self {
             TessdataVariant::Best => "tessdata_best",
@@ -95,7 +95,7 @@ impl TessdataVariant {
 
     /// The commit the repository is pinned to, and the SHA-256 of every
     /// `<lang>.traineddata` at its top level in that commit.
-    #[cfg(feature = "build-tesseract")]
+    #[cfg(all(feature = "bundled", feature = "download"))]
     fn pinned(self) -> (&'static str, &'static [(&'static str, &'static str)]) {
         use tessdata_checksums::*;
         match self {
@@ -139,18 +139,21 @@ fn tessdata_variant() -> TessdataVariant {
     })
 }
 
-#[cfg(feature = "build-tesseract")]
+#[cfg(feature = "bundled")]
 mod build_tesseract {
     use crate::cache_dir::{env_path, user_cache_dir, CACHE_DIR_VAR};
     use crate::{link_cxx_runtime, target_cfg, tessdata_variant};
     use cmake::Config;
+    #[cfg(feature = "download")]
     use sha2::{Digest, Sha256};
     use std::env;
     use std::fs;
+    #[cfg(feature = "download")]
     use std::io::Read;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
+    #[cfg(feature = "download")]
     use std::time::Duration;
 
     // The sources the bundled build compiles: the version, the digest of its
@@ -169,12 +172,15 @@ mod build_tesseract {
         "7834590d1c5b59e43a24a966aa0cb761940035b2fd62128e204cdf7551df0631";
     const TESSERACT_REPOSITORY: &str = "tesseract-ocr/tesseract";
 
-    /// A library that is compiled from downloaded sources.
+    /// A library that is compiled from sources. The digest and the
+    /// repository are only read by a build that can download.
+    #[cfg_attr(not(feature = "download"), allow(dead_code))]
     struct Source {
         name: &'static str,
         version: &'static str,
         sha256: &'static str,
         repository: &'static str,
+        src_var: &'static str,
     }
 
     const LEPTONICA: Source = Source {
@@ -182,14 +188,17 @@ mod build_tesseract {
         version: LEPTONICA_VERSION,
         sha256: LEPTONICA_SHA256,
         repository: LEPTONICA_REPOSITORY,
+        src_var: LEPTONICA_SRC_VAR,
     };
     const TESSERACT: Source = Source {
         name: "tesseract",
         version: TESSERACT_VERSION,
         sha256: TESSERACT_SHA256,
         repository: TESSERACT_REPOSITORY,
+        src_var: TESSERACT_SRC_VAR,
     };
 
+    #[cfg(feature = "download")]
     impl Source {
         /// Where the archive is downloaded from, in the order to try. Every
         /// download is checked against the pinned digest, so it does not
@@ -216,6 +225,7 @@ mod build_tesseract {
 
     /// Where a traineddata file of the selected variant is downloaded from,
     /// in the order to try.
+    #[cfg(feature = "download")]
     fn tessdata_locations(filename: &str) -> Vec<String> {
         let repository = tessdata_variant().repository();
         let (commit, _) = tessdata_variant().pinned();
@@ -247,6 +257,7 @@ mod build_tesseract {
     /// <base>/tesseract-<version>.zip
     /// <base>/<tessdata_best, tessdata_fast or tessdata>/<lang>.traineddata
     /// ```
+    #[cfg(feature = "download")]
     fn mirror() -> Option<String> {
         static MIRROR: OnceLock<Option<String>> = OnceLock::new();
         MIRROR
@@ -347,8 +358,8 @@ mod build_tesseract {
 
         // Libraries built from sources the user supplied are kept apart from
         // the ones built from the bundled versions.
-        let leptonica_src = supplied_source(LEPTONICA_SRC_VAR);
-        let tesseract_src = supplied_source(TESSERACT_SRC_VAR);
+        let leptonica_src = supplied_source(LEPTONICA.src_var);
+        let tesseract_src = supplied_source(TESSERACT.src_var);
         let mut target_dir = target_dir_name();
         if leptonica_src.is_some() || tesseract_src.is_some() {
             target_dir.push_str("-custom-src");
@@ -1061,7 +1072,7 @@ mod build_tesseract {
     /// The source tree to build `source` from. Supplied sources are used
     /// where they are, or unpacked into `OUT_DIR` when they are an archive.
     /// Otherwise the sources come from the cache directory and are
-    /// downloaded on first use.
+    /// downloaded on first use, which takes the `download` feature.
     ///
     /// Only a download is checked against the pinned digest. Supplied
     /// sources and a directory that is already in the cache were put there
@@ -1078,9 +1089,22 @@ mod build_tesseract {
             if dir.exists() {
                 println!("cargo:warning=Using existing {} source", name);
             } else {
-                fs::create_dir_all(third_party_dir)
-                    .expect("Failed to create third_party directory");
-                download_and_extract(third_party_dir, source);
+                #[cfg(not(feature = "download"))]
+                panic!(
+                    "The {} {} sources are not on disk, and tesseract-rs is built without \
+                     the `download` feature. Set {} to a source directory or a zip archive, \
+                     place the unpacked sources in {}, or enable the `download` feature.",
+                    name,
+                    source.version,
+                    source.src_var,
+                    dir.display()
+                );
+                #[cfg(feature = "download")]
+                {
+                    fs::create_dir_all(third_party_dir)
+                        .expect("Failed to create third_party directory");
+                    download_and_extract(third_party_dir, source);
+                }
             }
             println!("cargo:rerun-if-changed={}", dir.display());
             return dir;
@@ -1113,9 +1137,11 @@ mod build_tesseract {
     }
 
     /// How often a download is attempted before the build gives up.
+    #[cfg(feature = "download")]
     const DOWNLOAD_ATTEMPTS: u32 = 4;
 
     /// Why a download did not succeed.
+    #[cfg(feature = "download")]
     enum DownloadError {
         /// An answer that asking again will not change, such as 404.
         Status(reqwest::StatusCode),
@@ -1124,6 +1150,7 @@ mod build_tesseract {
         Transient(String),
     }
 
+    #[cfg(feature = "download")]
     fn http_client() -> reqwest::blocking::Client {
         reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(30))
@@ -1137,6 +1164,7 @@ mod build_tesseract {
     /// Failures that can pass on their own are tried again after a pause.
     /// GitHub answers with a 5xx or drops a connection every now and then,
     /// and that should not fail a build.
+    #[cfg(feature = "download")]
     fn download(
         client: &reqwest::blocking::Client,
         url: &str,
@@ -1166,6 +1194,7 @@ mod build_tesseract {
         }
     }
 
+    #[cfg(feature = "download")]
     fn download_once(
         client: &reqwest::blocking::Client,
         url: &str,
@@ -1197,6 +1226,7 @@ mod build_tesseract {
 
     /// An error with its causes. reqwest keeps the part that says what went
     /// wrong, such as "connection refused", in the source chain.
+    #[cfg(feature = "download")]
     fn error_chain(error: &dyn std::error::Error) -> String {
         let mut text = error.to_string();
         let mut source = error.source();
@@ -1219,6 +1249,7 @@ mod build_tesseract {
     /// When all of them fail nothing is left at `dest`, so that a later
     /// build cannot take a rejected file for a good one. The error has a
     /// line for every location with the reason it failed.
+    #[cfg(feature = "download")]
     fn fetch(
         client: &reqwest::blocking::Client,
         name: &str,
@@ -1246,6 +1277,7 @@ mod build_tesseract {
         Err(failures.join("\n"))
     }
 
+    #[cfg(feature = "download")]
     fn download_and_extract(target_dir: &Path, source: &Source) -> PathBuf {
         fs::create_dir_all(target_dir).expect("Failed to create target directory");
 
@@ -1279,6 +1311,7 @@ mod build_tesseract {
     }
 
     /// The SHA-256 of everything `reader` delivers, in lowercase hex.
+    #[cfg(feature = "download")]
     fn sha256_hex(mut reader: impl Read) -> std::io::Result<String> {
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
@@ -1292,6 +1325,7 @@ mod build_tesseract {
         Ok(hex(&hasher.finalize()))
     }
 
+    #[cfg(feature = "download")]
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{:02x}", byte)).collect()
     }
@@ -1315,6 +1349,7 @@ mod build_tesseract {
     /// The archive itself is not pinned: GitHub generates it on request and
     /// does not promise the same bytes every time. scripts/source-digest.py
     /// computes the same digest for an archive or an unpacked tree.
+    #[cfg(feature = "download")]
     fn tree_digest(archive_path: &Path) -> Result<String, String> {
         use zip::ZipArchive;
 
@@ -1457,7 +1492,8 @@ mod build_tesseract {
     }
 
     /// Fetch `<lang>.traineddata` of the selected variant into its tessdata
-    /// directory for every language that is not already there.
+    /// directory for every language that is not already there. Without the
+    /// `download` feature a missing file stops the build.
     ///
     /// Does nothing when `TESSERACT_RS_SKIP_TESSDATA` is set. Whatever is in
     /// the directory already is still used. Such a file is not verified: it
@@ -1473,12 +1509,6 @@ mod build_tesseract {
         let tessdata_dir = tessdata_dir();
         fs::create_dir_all(&tessdata_dir).expect("Failed to create Tessdata directory");
 
-        let repository = tessdata_variant().repository();
-        let (commit, checksums) = tessdata_variant().pinned();
-
-        // Look up everything that is missing before the first download, so
-        // that a code the repository does not have stops the build without
-        // a request being made.
         let mut missing = Vec::new();
         for lang in languages {
             let filename = format!("{}.traineddata", lang);
@@ -1489,6 +1519,40 @@ mod build_tesseract {
                 );
                 continue;
             }
+            missing.push((lang.as_str(), filename));
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        #[cfg(not(feature = "download"))]
+        panic!(
+            "{} has no {}, and tesseract-rs is built without the `download` feature. \
+             Place the traineddata there, set TESSERACT_RS_SKIP_TESSDATA=1 to build \
+             without it, or enable the `download` feature.",
+            tessdata_dir.display(),
+            missing
+                .iter()
+                .map(|(_, filename)| filename.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        #[cfg(feature = "download")]
+        fetch_tessdata(&tessdata_dir, &missing);
+    }
+
+    /// Download the traineddata in `missing`, pairs of a language and its
+    /// file name, into `tessdata_dir`.
+    #[cfg(feature = "download")]
+    fn fetch_tessdata(tessdata_dir: &Path, missing: &[(&str, String)]) {
+        let repository = tessdata_variant().repository();
+        let (commit, checksums) = tessdata_variant().pinned();
+
+        // Look up every file before the first download, so that a code the
+        // repository does not have stops the build without a request being
+        // made.
+        let mut files = Vec::new();
+        for (lang, filename) in missing {
             let Some((_, sha256)) = checksums.iter().find(|(code, _)| code == lang) else {
                 panic!(
                     "No traineddata for language '{}' in {}. The codes are the names of the \
@@ -1503,16 +1567,13 @@ mod build_tesseract {
                     tessdata_dir.display()
                 );
             };
-            missing.push((filename, *sha256));
-        }
-        if missing.is_empty() {
-            return;
+            files.push((filename, *sha256));
         }
 
         let client = http_client();
 
-        for (filename, sha256) in missing {
-            let file_path = tessdata_dir.join(&filename);
+        for (filename, sha256) in files {
+            let file_path = tessdata_dir.join(filename);
 
             // Download under a temporary name and rename once the file is
             // complete and verified, so an interrupted build never leaves a
@@ -1532,8 +1593,8 @@ mod build_tesseract {
                     Err(format!("the SHA-256 is {}, expected {}", actual, sha256))
                 }
             };
-            let urls = tessdata_locations(&filename);
-            if let Err(failures) = fetch(&client, &filename, &urls, &partial_path, check) {
+            let urls = tessdata_locations(filename);
+            if let Err(failures) = fetch(&client, filename, &urls, &partial_path, check) {
                 panic!(
                     "Failed to download {}. Tried:\n{}\n\
                      Set TESSERACT_RS_SKIP_TESSDATA=1 to build without downloading traineddata.",
@@ -2056,10 +2117,18 @@ fn main() {
         tessdata_variant().dir_name()
     );
 
+    // The library has nothing to bind to without one of the two.
+    #[cfg(not(any(feature = "bundled", feature = "use-system-tesseract")))]
+    panic!(
+        "tesseract-rs needs the `bundled` feature, which compiles Tesseract, or the \
+         `use-system-tesseract` feature, which links an installed one. The default \
+         feature `build-tesseract` is `bundled` together with `download`."
+    );
+
     #[cfg(feature = "use-system-tesseract")]
     system_tesseract::link_system_tesseract();
 
-    #[cfg(all(feature = "build-tesseract", not(feature = "use-system-tesseract")))]
+    #[cfg(all(feature = "bundled", not(feature = "use-system-tesseract")))]
     build_tesseract::build();
 
     #[cfg(feature = "embed-tessdata")]
