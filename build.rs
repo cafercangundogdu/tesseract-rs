@@ -73,6 +73,73 @@ fn link_cxx_runtime() {
     }
 }
 
+/// Print the link directives for the shim, the C++ wrappers that keep
+/// exceptions from reaching Rust.
+///
+/// The shim calls into libtesseract, and linkers that read static libraries
+/// once need it in front. So this runs before anything prints the directives
+/// for Tesseract. `build_shim()` compiles the library later, when the
+/// Tesseract headers have been built or found.
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
+fn link_shim() {
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR not set"));
+    println!("cargo:rustc-link-lib=static=tesseract_rs_shim");
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+}
+
+/// Compile `src/shim.cpp`, the wrappers, and `src/shim_throw.cpp`, which
+/// the tests use.
+///
+/// `include_dirs` is where `tesseract/capi.h` is looked for. The compiler
+/// and its flags for the target come from the `cc` crate, which is also
+/// where the `cmake` crate gets them for Tesseract, so `CXX`, `CXXFLAGS`,
+/// the C runtime chosen by `crt-static` and cross toolchains apply to both.
+/// `cxx_flags` are added to them, in the form they are given to CMake.
+#[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
+fn build_shim(include_dirs: &[std::path::PathBuf], cxx_flags: &[String]) {
+    println!("cargo:rerun-if-changed=src/shim.cpp");
+    println!("cargo:rerun-if-changed=src/shim_throw.cpp");
+
+    let mut shim = cc::Build::new();
+    shim.cpp(true)
+        .file("src/shim.cpp")
+        .file("src/shim_throw.cpp")
+        .includes(include_dirs)
+        // Tesseract is built optimised whatever the cargo profile is. The
+        // wrappers sit on every call into it.
+        .opt_level(2)
+        // The headers are not ours, and cc turns compiler warnings into
+        // cargo warnings.
+        .warnings(false)
+        // link_shim() has printed the directives for the library, and
+        // link_cxx_runtime() names the C++ runtime, after the libraries
+        // that need it.
+        .cargo_metadata(false);
+    // The C API functions are declared extern "C". With /EHsc, which
+    // Tesseract is built with, MSVC takes that as a promise that they do
+    // not throw and leaves out the handlers around the calls. /EHs makes no
+    // such assumption.
+    let msvc = target_cfg("ENV") == "msvc";
+    for flag in cxx_flags {
+        if msvc && flag.starts_with("/EH") {
+            continue;
+        }
+        // The flags are written for CMake's command line, where quotes keep
+        // a path with spaces together. Here every flag is one argument.
+        shim.flag(flag.replace('"', ""));
+    }
+    if msvc {
+        shim.flag("/EHs");
+        // cc puts CXXFLAGS behind the flags given here, and a /EHsc in them
+        // would bring the assumption back. cl reads _CL_ after its command
+        // line, so /EHc- there has the last word.
+        let mut last_options = std::env::var("_CL_").unwrap_or_default();
+        last_options.push_str(" /EHc-");
+        shim.env("_CL_", last_options);
+    }
+    shim.compile("tesseract_rs_shim");
+}
+
 /// The traineddata models the build downloads, selected with
 /// `TESSERACT_RS_TESSDATA_VARIANT`.
 #[derive(Clone, Copy)]
@@ -565,6 +632,7 @@ mod build_tesseract {
 
         println!("cargo:rerun-if-changed=build.rs");
 
+        build_bundled_shim(&tesseract_install_dir, &cxx_flags);
         emit_link_directives(&leptonica_install_dir, &tesseract_install_dir);
 
         println!(
@@ -1019,6 +1087,23 @@ mod build_tesseract {
                  CMAKE_GENERATOR"
             );
         }
+    }
+
+    /// The shim for the Tesseract built here, compiled with the flags that
+    /// Tesseract was compiled with.
+    fn build_bundled_shim(tesseract_install_dir: &Path, cxx_flags: &[String]) {
+        let include_dir = tesseract_install_dir.join("include");
+        // A library restored from the cache skips the CMake install, so the
+        // headers are only there if an earlier build left them.
+        let header = include_dir.join("tesseract").join("capi.h");
+        if !header.exists() {
+            panic!(
+                "{} is missing, although the Tesseract library is there. \
+                 Set CARGO_CLEAN=1 for one build to compile Tesseract again.",
+                header.display()
+            );
+        }
+        crate::build_shim(&[include_dir], cxx_flags);
     }
 
     fn emit_link_directives(leptonica_install_dir: &Path, tesseract_install_dir: &Path) {
@@ -2078,8 +2163,8 @@ mod system_tesseract {
     }
 
     /// pkg-config for an MSVC target. The `pkg-config` crate would print the
-    /// link directives itself, but the Tesseract library needs the treatment
-    /// in `link_tesseract`.
+    /// link directives itself, but the Tesseract library is linked with the
+    /// kind that `link_tesseract` gives it.
     fn link_pkg_config_msvc() -> Result<Vec<PathBuf>, pkg_config::Error> {
         // The variables by which the `pkg-config` crate decides whether to
         // ask for static libraries, in its order of precedence.
@@ -2121,16 +2206,11 @@ mod system_tesseract {
             .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit()))
     }
 
-    /// Link the Tesseract library called `name`.
-    ///
-    /// The `#[link(name = "tesseract")]` attributes in `src/` make the linker
-    /// look for `tesseract.lib`, and without a `kind` they declare the
-    /// functions as DLL imports. An MSVC build of Tesseract has no library of
-    /// that name, and a static library has no import symbols. `NAME:RENAME`
-    /// together with a kind replaces both in all of the attributes.
+    /// Link the Tesseract library called `name`, as a static library or as
+    /// the import library of a DLL. Only the shim refers to it.
     fn link_tesseract(name: &str, statik: bool) {
         let kind = if statik { "static" } else { "dylib" };
-        println!("cargo:rustc-link-lib={}=tesseract:{}", kind, name);
+        println!("cargo:rustc-link-lib={}={}", kind, name);
     }
 
     /// Triplets for which the vcpkg tree at `VCPKG_ROOT` has a Tesseract
@@ -2189,8 +2269,22 @@ fn main() {
          feature `build-tesseract` is `bundled` together with `download`."
     );
 
+    // In front of the directives for Tesseract, which the next steps print.
+    #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
+    link_shim();
+
     #[cfg(feature = "use-system-tesseract")]
-    system_tesseract::link_system_tesseract();
+    {
+        let include_dirs = system_tesseract::link_system_tesseract();
+        // With the headers of the Tesseract that was found, whichever way,
+        // and the language standard they need.
+        let standard = if target_cfg("ENV") == "msvc" {
+            "/std:c++17"
+        } else {
+            "-std=c++17"
+        };
+        build_shim(&include_dirs, &[standard.to_string()]);
+    }
 
     #[cfg(all(feature = "bundled", not(feature = "use-system-tesseract")))]
     build_tesseract::build();

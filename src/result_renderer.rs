@@ -1,4 +1,5 @@
 use crate::error::{Result, TesseractError};
+use crate::shim::tess_api;
 use crate::TesseractAPI;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
@@ -24,7 +25,7 @@ impl TessResultRenderer {
     /// Returns the new instance of the TessResultRenderer.
     pub fn new_text_renderer(outputbase: &str) -> Result<Self> {
         let outputbase = CString::new(outputbase).unwrap();
-        let handle = unsafe { TessTextRendererCreate(outputbase.as_ptr()) };
+        let handle = unsafe { TessTextRendererCreate(outputbase.as_ptr())? };
         if handle.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -45,7 +46,7 @@ impl TessResultRenderer {
     /// Returns the new instance of the TessResultRenderer.
     pub fn new_hocr_renderer(outputbase: &str) -> Result<Self> {
         let outputbase = CString::new(outputbase).unwrap();
-        let handle = unsafe { TessHOcrRendererCreate(outputbase.as_ptr()) };
+        let handle = unsafe { TessHOcrRendererCreate(outputbase.as_ptr())? };
         if handle.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -70,7 +71,7 @@ impl TessResultRenderer {
         let outputbase = CString::new(outputbase).unwrap();
         let datadir = CString::new(datadir).unwrap();
         let handle = unsafe {
-            TessPDFRendererCreate(outputbase.as_ptr(), datadir.as_ptr(), textonly as c_int)
+            TessPDFRendererCreate(outputbase.as_ptr(), datadir.as_ptr(), textonly as c_int)?
         };
         if handle.is_null() {
             Err(TesseractError::NullPointerError)
@@ -96,7 +97,7 @@ impl TessResultRenderer {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultRendererBeginDocument(*handle, title.as_ptr()) != 0 })
+        Ok(unsafe { TessResultRendererBeginDocument(*handle, title.as_ptr())? != 0 })
     }
 
     /// Adds an image to the document.
@@ -117,7 +118,7 @@ impl TessResultRenderer {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultRendererAddImage(*handle, *api_handle) != 0 })
+        Ok(unsafe { TessResultRendererAddImage(*handle, *api_handle)? != 0 })
     }
 
     /// Ends the document.
@@ -130,7 +131,7 @@ impl TessResultRenderer {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultRendererEndDocument(*handle) != 0 })
+        Ok(unsafe { TessResultRendererEndDocument(*handle)? != 0 })
     }
 
     /// Gets the extension of the document.
@@ -143,7 +144,7 @@ impl TessResultRenderer {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let ext_ptr = unsafe { TessResultRendererExtention(*handle) };
+        let ext_ptr = unsafe { TessResultRendererExtention(*handle)? };
         if ext_ptr.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -162,7 +163,7 @@ impl TessResultRenderer {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let title_ptr = unsafe { TessResultRendererTitle(*handle) };
+        let title_ptr = unsafe { TessResultRendererTitle(*handle)? };
         if title_ptr.is_null() {
             Err(TesseractError::NullPointerError)
         } else {
@@ -181,21 +182,21 @@ impl TessResultRenderer {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        Ok(unsafe { TessResultRendererImageNum(*handle) })
+        Ok(unsafe { TessResultRendererImageNum(*handle)? })
     }
 }
 
 impl Drop for TessResultRenderer {
     fn drop(&mut self) {
         if let Ok(handle) = self.handle.lock() {
-            unsafe { TessDeleteResultRenderer(*handle) };
+            // An exception cannot be reported from here.
+            let _ = unsafe { TessDeleteResultRenderer(*handle) };
         }
     }
 }
 
 #[cfg(any(feature = "bundled", feature = "use-system-tesseract"))]
-#[link(name = "tesseract")]
-extern "C" {
+tess_api! {
     pub fn TessTextRendererCreate(outputbase: *const c_char) -> *mut c_void;
     pub fn TessHOcrRendererCreate(outputbase: *const c_char) -> *mut c_void;
     pub fn TessPDFRendererCreate(

@@ -3,6 +3,7 @@ use thiserror::Error;
 
 /// Errors that can occur when using the Tesseract API.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum TesseractError {
     #[error("Failed to initialize Tesseract")]
     InitError,
@@ -38,6 +39,10 @@ pub enum TesseractError {
     InvalidImageData,
     #[error("Uninitialized error")]
     UninitializedError,
+    /// Tesseract threw a C++ exception. The text is the type of the
+    /// exception and its message, for example `std::out_of_range: vector`.
+    #[error("Tesseract threw an exception: {0}")]
+    Exception(String),
 }
 
 /// Result type for Tesseract operations.
@@ -72,6 +77,10 @@ mod tests {
             ),
             (TesseractError::InvalidImageData, "Invalid image data"),
             (TesseractError::UninitializedError, "Uninitialized error"),
+            (
+                TesseractError::Exception("std::bad_alloc: std::bad_alloc".to_string()),
+                "Tesseract threw an exception: std::bad_alloc: std::bad_alloc",
+            ),
         ];
         for (error, expected) in cases {
             assert_eq!(error.to_string(), expected, "Mismatch for {:?}", error);
