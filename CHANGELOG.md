@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-11-30
+
+### Fixed
+- A download that failed on a network error, a timeout or a server error
+  stopped the build at once. Downloads are now tried up to four times, 2, 4
+  and 8 seconds apart. Answers that will not change, such as 404, still fail
+  immediately. When every attempt fails, the message names the settings for
+  building without network access (#68).
+
 ## [0.5.0] - 2026-11-30
 
 ### BREAKING CHANGES
