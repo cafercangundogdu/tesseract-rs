@@ -75,7 +75,7 @@ mod build_tesseract {
     const LEPTONICA_URL: &str =
         "https://github.com/DanBloomberg/leptonica/archive/refs/tags/1.87.0.zip";
     const TESSERACT_URL: &str =
-        "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.2.zip";
+        "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.5.zip";
     const TESSDATA_BASE_URL: &str = "https://github.com/tesseract-ocr/tessdata_best/raw/main/";
 
     /// Variables that point the build at sources that are already on disk,

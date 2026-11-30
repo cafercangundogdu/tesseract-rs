@@ -432,14 +432,14 @@ The build downloads the Leptonica and Tesseract sources and the default trainedd
 
 ```bash
 TESSERACT_RS_LEPTONICA_SRC=/path/to/leptonica-1.87.0 \
-TESSERACT_RS_TESSERACT_SRC=/path/to/tesseract-5.5.2.zip \
+TESSERACT_RS_TESSERACT_SRC=/path/to/tesseract-5.5.5.zip \
 TESSERACT_RS_SKIP_TESSDATA=1 \
 cargo build
 ```
 
 Each source variable takes the absolute path of an unpacked source tree, or of a zip archive with a single top-level directory as GitHub produces them. A directory is used where it is and is not modified.
 
-The bindings are written against Leptonica 1.87.0 and Tesseract 5.5.2. Other versions are not tested and may not build, in particular on Windows, where the build looks for the library names of these versions.
+The bindings are written against Leptonica 1.87.0 and Tesseract 5.5.5. Other versions are not tested and may not build, in particular on Windows, where the build looks for the library names of these versions.
 
 Libraries built from supplied sources are cached separately from the ones built from the downloaded sources. Run a build with `CARGO_CLEAN=1` after changing what the variables point to.
 
