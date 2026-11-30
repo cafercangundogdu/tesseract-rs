@@ -172,8 +172,8 @@ mod build_tesseract {
         "7834590d1c5b59e43a24a966aa0cb761940035b2fd62128e204cdf7551df0631";
     const TESSERACT_REPOSITORY: &str = "tesseract-ocr/tesseract";
 
-    /// A library that is compiled from sources. The digest and the
-    /// repository are only read by a build that can download.
+    /// A library that is compiled from sources. The repository is only read
+    /// by a build that can download.
     #[cfg_attr(not(feature = "download"), allow(dead_code))]
     struct Source {
         name: &'static str,
@@ -1077,6 +1077,12 @@ mod build_tesseract {
     /// Only a download is checked against the pinned digest. Supplied
     /// sources and a directory that is already in the cache were put there
     /// by the user or a packager and are used as they are.
+    ///
+    /// The exception is a directory in the cache that this build script
+    /// unpacked itself. It has the digest of its sources recorded in a file
+    /// next to it (see digest_file()). When that is not the pinned digest,
+    /// the directory holds what an earlier bundled version downloaded, or
+    /// what an interrupted run left behind, and it is fetched again.
     fn source_dir(
         source: &Source,
         supplied: Option<&Path>,
@@ -1086,23 +1092,47 @@ mod build_tesseract {
         let name = source.name;
         let Some(supplied) = supplied else {
             let dir = third_party_dir.join(name);
-            if dir.exists() {
+            let digest_file = digest_file(third_party_dir, name);
+            let outdated = fs::read_to_string(&digest_file)
+                .is_ok_and(|recorded| recorded.trim() != source.sha256);
+            if dir.exists() && !outdated {
                 println!("cargo:warning=Using existing {} source", name);
             } else {
                 #[cfg(not(feature = "download"))]
                 panic!(
                     "The {} {} sources are not on disk, and tesseract-rs is built without \
                      the `download` feature. Set {} to a source directory or a zip archive, \
-                     place the unpacked sources in {}, or enable the `download` feature.",
+                     place the unpacked sources in {}, or enable the `download` feature.{}",
                     name,
                     source.version,
                     source.src_var,
-                    dir.display()
+                    dir.display(),
+                    if outdated {
+                        format!(
+                            " According to {}, the directory holds other sources. \
+                             Remove that file when you replace them.",
+                            digest_file.display()
+                        )
+                    } else {
+                        String::new()
+                    }
                 );
                 #[cfg(feature = "download")]
                 {
                     fs::create_dir_all(third_party_dir)
                         .expect("Failed to create third_party directory");
+                    if outdated {
+                        println!(
+                            "cargo:warning=The {} sources in the cache are not those of {}. \
+                             Fetching them again",
+                            name, source.version
+                        );
+                        // The libraries compiled from the other sources
+                        // must not be taken from the cache either.
+                        if let Some(version_dir) = third_party_dir.parent() {
+                            remove_compiled_libraries(version_dir);
+                        }
+                    }
                     download_and_extract(third_party_dir, source);
                 }
             }
@@ -1134,6 +1164,29 @@ mod build_tesseract {
             );
         }
         dir
+    }
+
+    /// The file that records which sources this build script unpacked into
+    /// `third_party/<name>`: their digest, or `incomplete` while they are
+    /// being unpacked. A source directory that someone else placed in the
+    /// cache has no such file.
+    fn digest_file(third_party_dir: &Path, name: &str) -> PathBuf {
+        third_party_dir.join(format!("{}.digest", name))
+    }
+
+    /// Remove everything that was compiled from the sources in the cache,
+    /// for every target: all of the crate version's directory except the
+    /// sources.
+    #[cfg(feature = "download")]
+    fn remove_compiled_libraries(version_dir: &Path) {
+        let Ok(entries) = fs::read_dir(version_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name() != "third_party" {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
     }
 
     /// How often a download is attempted before the build gives up.
@@ -1302,8 +1355,19 @@ mod build_tesseract {
         }
         println!("cargo:warning=Downloaded and verified {}", name);
 
+        // The digest is recorded once everything is unpacked. Until then the
+        // file says that the directory is not complete, so that a run that
+        // is interrupted here does not leave something a later build uses.
+        let digest_file = digest_file(target_dir, name);
+        let record = |state: &str| {
+            fs::write(&digest_file, format!("{}\n", state))
+                .unwrap_or_else(|e| panic!("Failed to write {}: {}", digest_file.display(), e))
+        };
+        record("incomplete");
+
         let extract_dir = target_dir.join(name);
         extract_archive(&temp_file, &extract_dir, name);
+        record(source.sha256);
 
         fs::remove_file(temp_file).expect("Failed to remove temporary zip file");
 
