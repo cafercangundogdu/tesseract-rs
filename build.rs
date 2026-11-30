@@ -67,10 +67,64 @@ fn link_cxx_runtime() {
     }
 }
 
+/// The traineddata models the build downloads, selected with
+/// `TESSERACT_RS_TESSDATA_VARIANT`.
+#[derive(Clone, Copy)]
+enum TessdataVariant {
+    Best,
+    Fast,
+    Standard,
+}
+
+impl TessdataVariant {
+    /// The repository of github.com/tesseract-ocr that holds the files.
+    #[cfg(feature = "build-tesseract")]
+    fn repository(self) -> &'static str {
+        match self {
+            TessdataVariant::Best => "tessdata_best",
+            TessdataVariant::Fast => "tessdata_fast",
+            TessdataVariant::Standard => "tessdata",
+        }
+    }
+
+    /// Name of the directory inside the cache directory. Every variant has
+    /// its own: the directory is shared between projects and a file that
+    /// exists is not downloaded again, so a common one would hand the models
+    /// of one variant to a build that asked for another. `best` keeps the
+    /// name the directory had before there was a choice.
+    fn dir_name(self) -> &'static str {
+        match self {
+            TessdataVariant::Best => "tessdata",
+            TessdataVariant::Fast => "tessdata_fast",
+            TessdataVariant::Standard => "tessdata_standard",
+        }
+    }
+}
+
+/// The variant named by `TESSERACT_RS_TESSDATA_VARIANT`, `best` when the
+/// variable is unset or empty.
+fn tessdata_variant() -> TessdataVariant {
+    static VARIANT: std::sync::OnceLock<TessdataVariant> = std::sync::OnceLock::new();
+    *VARIANT.get_or_init(|| {
+        const VAR: &str = "TESSERACT_RS_TESSDATA_VARIANT";
+        println!("cargo:rerun-if-env-changed={}", VAR);
+        let value = std::env::var(VAR).unwrap_or_default();
+        match value.trim() {
+            "" | "best" => TessdataVariant::Best,
+            "fast" => TessdataVariant::Fast,
+            "standard" => TessdataVariant::Standard,
+            other => panic!(
+                "{} is {:?}, expected one of best, fast, standard",
+                VAR, other
+            ),
+        }
+    })
+}
+
 #[cfg(feature = "build-tesseract")]
 mod build_tesseract {
     use crate::cache_dir::{env_path, user_cache_dir, CACHE_DIR_VAR};
-    use crate::{link_cxx_runtime, target_cfg};
+    use crate::{link_cxx_runtime, target_cfg, tessdata_variant};
     use cmake::Config;
     use std::env;
     use std::fs;
@@ -86,16 +140,16 @@ mod build_tesseract {
         "https://github.com/DanBloomberg/leptonica/archive/refs/tags/1.87.0.zip";
     const TESSERACT_URL: &str =
         "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.5.zip";
-    const TESSDATA_BASE_URL: &str = "https://github.com/tesseract-ocr/tessdata_best/raw/main/";
 
     /// Variables that point the build at sources that are already on disk,
     /// so that nothing is downloaded.
     const LEPTONICA_SRC_VAR: &str = "TESSERACT_RS_LEPTONICA_SRC";
     const TESSERACT_SRC_VAR: &str = "TESSERACT_RS_TESSERACT_SRC";
 
-    /// Languages every bundled build downloads into the shared tessdata
-    /// directory. Also the default set for the `embed-tessdata` feature.
-    pub(crate) const DEFAULT_LANGUAGES: &[&str] = &["eng", "tur"];
+    /// Languages a bundled build downloads when
+    /// `TESSERACT_RS_TESSDATA_LANGUAGES` names none.
+    const DEFAULT_LANGUAGES: &[&str] = &["eng", "tur"];
+    const TESSDATA_LANGUAGES_VAR: &str = "TESSERACT_RS_TESSDATA_LANGUAGES";
 
     /// Where the bundled build keeps what it reuses between runs: the
     /// downloaded sources, the compiled libraries and tessdata.
@@ -186,7 +240,6 @@ mod build_tesseract {
         let cache_dir = out_dir.join("cache");
         std::fs::create_dir_all(&cache_dir).expect("Failed to create cache directory");
 
-        let project_dir = custom_out_dir.clone();
         let third_party_dir = version_dir.join("third_party");
 
         let cargo_out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"));
@@ -279,7 +332,7 @@ mod build_tesseract {
         let tesseract_build_dir = cmake_out_dir.join("tesseract");
         let tesseract_install_dir = out_dir.join("tesseract");
         let tesseract_cache_dir = cache_dir.join("tesseract");
-        let tessdata_prefix = project_dir.join("tessdata");
+        let tessdata_prefix = tessdata_dir();
         // Keep recognition images in memory without PNG encoding/decoding.
         // The bitmap fonts for diagnostic captions require TIFF support.
         let tesseract_cxx_flags = [
@@ -391,7 +444,7 @@ mod build_tesseract {
         );
         println!("cargo:warning=Tessdata dir: {:?}", tessdata_prefix);
 
-        download_tessdata(&project_dir, DEFAULT_LANGUAGES);
+        download_tessdata(&tessdata_languages());
     }
 
     /// C++ flags and CMake definitions for the target.
@@ -1106,12 +1159,60 @@ mod build_tesseract {
         }
     }
 
-    /// Fetch `<lang>.traineddata` from tessdata_best into the shared tessdata
+    /// The directory traineddata is downloaded into and embedded from: the
+    /// one of the selected variant inside the cache directory.
+    pub(crate) fn tessdata_dir() -> PathBuf {
+        get_custom_out_dir().join(tessdata_variant().dir_name())
+    }
+
+    /// Language codes from the comma-separated variable `var`. Empty when the
+    /// variable is unset or names none.
+    pub(crate) fn languages_from_env(var: &str) -> Vec<String> {
+        println!("cargo:rerun-if-env-changed={}", var);
+
+        let requested = env::var(var).unwrap_or_default();
+
+        let mut languages: Vec<String> = Vec::new();
+        for lang in requested.split(',').map(str::trim) {
+            if lang.is_empty() {
+                continue;
+            }
+            // The code ends up in a file name, a download URL and a generated
+            // string literal, so rule out path separators, quotes and the like.
+            if !lang
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                panic!(
+                    "Invalid language code {:?} in {} \
+                     (expected codes such as \"eng\" or \"chi_sim\")",
+                    lang, var
+                );
+            }
+            if !languages.iter().any(|l| l == lang) {
+                languages.push(lang.to_string());
+            }
+        }
+        languages
+    }
+
+    /// Languages to download: the ones in `TESSERACT_RS_TESSDATA_LANGUAGES`,
+    /// or the default set.
+    pub(crate) fn tessdata_languages() -> Vec<String> {
+        let languages = languages_from_env(TESSDATA_LANGUAGES_VAR);
+        if languages.is_empty() {
+            DEFAULT_LANGUAGES.iter().map(|l| l.to_string()).collect()
+        } else {
+            languages
+        }
+    }
+
+    /// Fetch `<lang>.traineddata` of the selected variant into its tessdata
     /// directory for every language that is not already there.
     ///
     /// Does nothing when `TESSERACT_RS_SKIP_TESSDATA` is set. Whatever is in
     /// the directory already is still used.
-    pub(crate) fn download_tessdata<S: AsRef<str>>(project_dir: &Path, languages: &[S]) {
+    pub(crate) fn download_tessdata(languages: &[String]) {
         println!("cargo:rerun-if-env-changed=TESSERACT_RS_SKIP_TESSDATA");
         let skip = env::var_os("TESSERACT_RS_SKIP_TESSDATA")
             .is_some_and(|value| !value.is_empty() && value != "0");
@@ -1119,13 +1220,13 @@ mod build_tesseract {
             return;
         }
 
-        let tessdata_dir = project_dir.join("tessdata");
+        let tessdata_dir = tessdata_dir();
         fs::create_dir_all(&tessdata_dir).expect("Failed to create Tessdata directory");
 
+        let repository = tessdata_variant().repository();
         let client = http_client();
 
         for lang in languages {
-            let lang = lang.as_ref();
             let filename = format!("{}.traineddata", lang);
             let file_path = tessdata_dir.join(&filename);
 
@@ -1142,15 +1243,18 @@ mod build_tesseract {
             // builds would treat as already present. The name is unique per
             // process because the directory is shared: another build (a
             // second project, rust-analyzer) may be fetching the same file.
-            let url = format!("{}{}", TESSDATA_BASE_URL, filename);
+            let url = format!(
+                "https://github.com/tesseract-ocr/{}/raw/main/{}",
+                repository, filename
+            );
             let partial_path =
                 tessdata_dir.join(format!("{}.{}.part", filename, std::process::id()));
             match download(&client, &url, &partial_path) {
                 Ok(_) => {}
                 Err(DownloadError::Status(reqwest::StatusCode::NOT_FOUND)) => panic!(
                     "No traineddata found for language '{}' ({}). \
-                     See https://github.com/tesseract-ocr/tessdata_best for the available codes.",
-                    lang, url
+                     See https://github.com/tesseract-ocr/{} for the available codes.",
+                    lang, url, repository
                 ),
                 Err(DownloadError::Status(status)) => {
                     panic!("Failed to download {}: HTTP {}", filename, status)
@@ -1670,6 +1774,13 @@ fn main() {
         return;
     }
 
+    // default_tessdata_dir() in the library appends this name to the cache
+    // directory. Only the name is compiled in, not a path of this machine.
+    println!(
+        "cargo:rustc-env=TESSERACT_RS_TESSDATA_DIR={}",
+        tessdata_variant().dir_name()
+    );
+
     #[cfg(feature = "use-system-tesseract")]
     system_tesseract::link_system_tesseract();
 
@@ -1680,55 +1791,26 @@ fn main() {
     {
         let languages = embed_languages();
 
-        // The bundled build only fetches the default languages, and system
-        // mode fetches nothing, so make sure everything that was requested
-        // for embedding is present.
-        build_tesseract::download_tessdata(&build_tesseract::get_custom_out_dir(), &languages);
+        // The bundled build only fetches the languages it was asked to
+        // download, and system mode fetches nothing, so make sure everything
+        // that was requested for embedding is present.
+        build_tesseract::download_tessdata(&languages);
 
         generate_embedded_tessdata(&languages);
     }
 }
 
 /// Languages to embed, taken from `TESSERACT_EMBED_LANGUAGES` (comma
-/// separated). Falls back to the default set when the variable is unset or
-/// empty.
+/// separated). Falls back to the languages the build downloads when the
+/// variable is unset or empty.
 #[cfg(feature = "embed-tessdata")]
 fn embed_languages() -> Vec<String> {
-    println!("cargo:rerun-if-env-changed=TESSERACT_EMBED_LANGUAGES");
-
-    let requested = std::env::var("TESSERACT_EMBED_LANGUAGES").unwrap_or_default();
-
-    let mut languages: Vec<String> = Vec::new();
-    for lang in requested.split(',').map(str::trim) {
-        if lang.is_empty() {
-            continue;
-        }
-        // The code ends up in a file name, a download URL and a generated
-        // string literal, so rule out path separators, quotes and the like.
-        if !lang
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        {
-            panic!(
-                "Invalid language code {:?} in TESSERACT_EMBED_LANGUAGES \
-                 (expected codes such as \"eng\" or \"chi_sim\")",
-                lang
-            );
-        }
-        if !languages.iter().any(|l| l == lang) {
-            languages.push(lang.to_string());
-        }
-    }
-
+    let languages = build_tesseract::languages_from_env("TESSERACT_EMBED_LANGUAGES");
     if languages.is_empty() {
-        languages.extend(
-            build_tesseract::DEFAULT_LANGUAGES
-                .iter()
-                .map(|l| l.to_string()),
-        );
+        build_tesseract::tessdata_languages()
+    } else {
+        languages
     }
-
-    languages
 }
 
 #[cfg(feature = "embed-tessdata")]
@@ -1737,7 +1819,7 @@ fn generate_embedded_tessdata(languages: &[String]) {
     use std::path::Path;
 
     let out_dir = std::env::var("OUT_DIR").unwrap();
-    let tessdata_dir = build_tesseract::get_custom_out_dir().join("tessdata");
+    let tessdata_dir = build_tesseract::tessdata_dir();
 
     let mut embedded_code = String::new();
     embedded_code.push_str("// Auto-generated embedded tessdata\n");

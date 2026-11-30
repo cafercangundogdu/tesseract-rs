@@ -1488,10 +1488,16 @@ fn test_get_iterators_error_no_image() {
 #[test]
 fn test_default_tessdata_dir() {
     let dir = tesseract_rs::default_tessdata_dir().expect("no default tessdata directory");
-    assert!(dir.ends_with("tessdata"));
+    // The build puts each variant into a directory of its own.
+    let name = match std::env::var("TESSERACT_RS_TESSDATA_VARIANT").as_deref() {
+        Ok("fast") => "tessdata_fast",
+        Ok("standard") => "tessdata_standard",
+        _ => "tessdata",
+    };
+    assert!(dir.ends_with(name));
 
     if let Some(cache_dir) = std::env::var_os("TESSERACT_RS_CACHE_DIR").filter(|v| !v.is_empty()) {
-        assert_eq!(dir, std::path::Path::new(&cache_dir).join("tessdata"));
+        assert_eq!(dir, std::path::Path::new(&cache_dir).join(name));
     }
 
     // Without TESSDATA_PREFIX every other test reads from this directory, so

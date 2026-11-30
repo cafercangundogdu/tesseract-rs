@@ -106,13 +106,23 @@ mod api;
 pub use api::TesseractAPI;
 mod cache_dir;
 
+/// Name of the tessdata directory inside the build cache. The build script
+/// sets it according to `TESSERACT_RS_TESSDATA_VARIANT`. Without a build
+/// script run, as on docs.rs, it is the name for the default variant.
+const TESSDATA_DIR: &str = match option_env!("TESSERACT_RS_TESSDATA_DIR") {
+    Some(name) => name,
+    None => "tessdata",
+};
+
 /// Directory where the bundled build stores downloaded traineddata files.
 ///
 /// It is the `tessdata` directory inside the build cache: the directory named
 /// by `TESSERACT_RS_CACHE_DIR` when that variable is set, otherwise the
 /// per-user default (`~/.tesseract-rs` on Linux and FreeBSD,
 /// `~/Library/Application Support/tesseract-rs` on macOS and
-/// `%APPDATA%\tesseract-rs` on Windows).
+/// `%APPDATA%\tesseract-rs` on Windows). A crate built with
+/// `TESSERACT_RS_TESSDATA_VARIANT` set to `fast` or `standard` returns
+/// `tessdata_fast` or `tessdata_standard` in its place.
 ///
 /// Returns `None` when neither is available, for example without `HOME`.
 /// The path is not checked. It does not exist on a machine the crate was not
@@ -135,7 +145,7 @@ mod cache_dir;
 pub fn default_tessdata_dir() -> Option<std::path::PathBuf> {
     let cache_dir =
         cache_dir::env_path(cache_dir::CACHE_DIR_VAR).or_else(cache_dir::user_cache_dir)?;
-    Some(cache_dir.join("tessdata"))
+    Some(cache_dir.join(TESSDATA_DIR))
 }
 
 #[cfg(feature = "embed-tessdata")]
