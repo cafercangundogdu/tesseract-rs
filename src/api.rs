@@ -1601,7 +1601,7 @@ extern "C" {
         handle: *mut c_void,
         out_degrees: *mut c_int,
         out_confidence: *mut c_float,
-    );
+    ) -> c_int;
     pub fn TessDeleteText(text: *mut c_char);
 
     fn TessBaseAPIGetUnichar(handle: *mut c_void, unichar_id: c_int) -> *const c_char;

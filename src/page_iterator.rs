@@ -195,7 +195,7 @@ impl PageIterator {
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe {
+        unsafe {
             TessPageIteratorOrientation(
                 *handle,
                 &mut orientation,
@@ -204,16 +204,12 @@ impl PageIterator {
                 &mut deskew_angle,
             )
         };
-        if result == 0 {
-            Err(TesseractError::InvalidParameterError)
-        } else {
-            Ok((
-                TessOrientation::from_int(orientation),
-                TessWritingDirection::from_int(writing_direction),
-                TessTextlineOrder::from_int(textline_order),
-                deskew_angle,
-            ))
-        }
+        Ok((
+            TessOrientation::from_int(orientation),
+            TessWritingDirection::from_int(writing_direction),
+            TessTextlineOrder::from_int(textline_order),
+            deskew_angle,
+        ))
     }
 
     /// Gets the paragraph information of the current iterator.
@@ -223,14 +219,14 @@ impl PageIterator {
     /// Returns the paragraph information as a tuple if successful, otherwise returns an error.
     pub fn paragraph_info(&self) -> Result<(TessParagraphJustification, bool, bool, i32)> {
         let mut justification = 0;
-        let mut is_list_item = false;
-        let mut is_crown = false;
+        let mut is_list_item = 0;
+        let mut is_crown = 0;
         let mut first_line_indent = 0;
         let handle = self
             .handle
             .lock()
             .map_err(|_| TesseractError::MutexLockError)?;
-        let result = unsafe {
+        unsafe {
             TessPageIteratorParagraphInfo(
                 *handle,
                 &mut justification,
@@ -239,16 +235,12 @@ impl PageIterator {
                 &mut first_line_indent,
             )
         };
-        if result == 0 {
-            Err(TesseractError::InvalidParameterError)
-        } else {
-            Ok((
-                TessParagraphJustification::from_int(justification),
-                is_list_item,
-                is_crown,
-                first_line_indent,
-            ))
-        }
+        Ok((
+            TessParagraphJustification::from_int(justification),
+            is_list_item != 0,
+            is_crown != 0,
+            first_line_indent,
+        ))
     }
 }
 
@@ -295,13 +287,13 @@ extern "C" {
         writing_direction: *mut c_int,
         textline_order: *mut c_int,
         deskew_angle: *mut c_float,
-    ) -> c_int;
+    );
     pub fn TessBaseAPIGetIterator(handle: *mut c_void) -> *mut c_void;
     pub fn TessPageIteratorParagraphInfo(
         handle: *mut c_void,
         justification: *mut c_int,
-        is_list_item: *mut bool,
-        is_crown: *mut bool,
+        is_list_item: *mut c_int,
+        is_crown: *mut c_int,
         first_line_indent: *mut c_int,
-    ) -> c_int;
+    );
 }
