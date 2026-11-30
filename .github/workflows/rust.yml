@@ -349,9 +349,14 @@ jobs:
           echo "CXXSTDLIB=c++"
         } >> "$GITHUB_ENV"
 
+    # rustdoc builds the doctests and does not read RUSTFLAGS.
     - name: Link the C library dynamically
       if: matrix.variant != 'static'
-      run: echo "RUSTFLAGS=-C target-feature=-crt-static" >> "$GITHUB_ENV"
+      run: |
+        {
+          echo "RUSTFLAGS=-C target-feature=-crt-static"
+          echo "RUSTDOCFLAGS=-C target-feature=-crt-static"
+        } >> "$GITHUB_ENV"
 
     - name: Install Rust toolchain
       run: |
