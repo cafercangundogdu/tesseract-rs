@@ -191,13 +191,79 @@ mod build_tesseract {
     };
 
     impl Source {
-        /// The archive GitHub generates for the tag of the version.
-        fn url(&self) -> String {
-            format!(
+        /// Where the archive is downloaded from, in the order to try. Every
+        /// download is checked against the pinned digest, so it does not
+        /// matter which location delivers it.
+        fn locations(&self) -> Vec<String> {
+            let mut urls = Vec::new();
+            if let Some(mirror) = mirror() {
+                urls.push(format!("{}/{}-{}.zip", mirror, self.name, self.version));
+            }
+            // The archive GitHub generates for the tag of the version.
+            urls.push(format!(
                 "https://github.com/{}/archive/refs/tags/{}.zip",
                 self.repository, self.version
-            )
+            ));
+            // The host the URL above redirects to, with the same file. It
+            // is asked directly when github.com does not answer.
+            urls.push(format!(
+                "https://codeload.github.com/{}/zip/refs/tags/{}",
+                self.repository, self.version
+            ));
+            urls
         }
+    }
+
+    /// Where a traineddata file of the selected variant is downloaded from,
+    /// in the order to try.
+    fn tessdata_locations(filename: &str) -> Vec<String> {
+        let repository = tessdata_variant().repository();
+        let (commit, _) = tessdata_variant().pinned();
+        let mut urls = Vec::new();
+        if let Some(mirror) = mirror() {
+            urls.push(format!("{}/{}/{}", mirror, repository, filename));
+        }
+        // The host that github.com/<repository>/raw/ redirects to. The
+        // redirect is left out: it has failed while this host answered.
+        urls.push(format!(
+            "https://raw.githubusercontent.com/tesseract-ocr/{}/{}/{}",
+            repository, commit, filename
+        ));
+        // jsDelivr keeps its own copy of the files of a commit. It serves
+        // nothing above 20 MB, which leaves out seven models of the standard
+        // variant, eng among them.
+        urls.push(format!(
+            "https://cdn.jsdelivr.net/gh/tesseract-ocr/{}@{}/{}",
+            repository, commit, filename
+        ));
+        urls
+    }
+
+    /// The base URL in `TESSERACT_RS_MIRROR`, without a slash at the end.
+    /// Downloads are tried there first:
+    ///
+    /// ```text
+    /// <base>/leptonica-<version>.zip
+    /// <base>/tesseract-<version>.zip
+    /// <base>/<tessdata_best, tessdata_fast or tessdata>/<lang>.traineddata
+    /// ```
+    fn mirror() -> Option<String> {
+        static MIRROR: OnceLock<Option<String>> = OnceLock::new();
+        MIRROR
+            .get_or_init(|| {
+                const VAR: &str = "TESSERACT_RS_MIRROR";
+                println!("cargo:rerun-if-env-changed={}", VAR);
+                let value = env::var(VAR).unwrap_or_default();
+                let base = value.trim().trim_end_matches('/');
+                if base.is_empty() {
+                    return None;
+                }
+                if !base.starts_with("https://") && !base.starts_with("http://") {
+                    panic!("{} must be an http or https URL, got {}", VAR, base);
+                }
+                Some(base.to_string())
+            })
+            .clone()
     }
 
     /// Variables that point the build at sources that are already on disk,
@@ -1142,36 +1208,48 @@ mod build_tesseract {
         text
     }
 
-    /// Download `url` into the file `dest` and make sure it is what was
-    /// pinned. `check` looks at the file and says what is wrong with it.
+    /// Download `name` into the file `dest` from the first of `urls` that
+    /// delivers what was pinned. `check` looks at the downloaded file and
+    /// says what is wrong with it.
     ///
-    /// When this fails nothing is left at `dest`, so that a later build
-    /// cannot take the file for a good one. The error is the reason.
+    /// A location is given up when it still fails after its retries, when it
+    /// answers with a status such as 404, and when its file does not pass
+    /// the check. The next one is tried then.
+    ///
+    /// When all of them fail nothing is left at `dest`, so that a later
+    /// build cannot take a rejected file for a good one. The error has a
+    /// line for every location with the reason it failed.
     fn fetch(
         client: &reqwest::blocking::Client,
-        url: &str,
+        name: &str,
+        urls: &[String],
         dest: &Path,
         check: impl Fn(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
-        let result = match download(client, url, dest) {
-            Ok(_) => check(dest),
-            Err(DownloadError::Status(status)) => Err(format!("HTTP {}", status)),
-            Err(DownloadError::Transient(reason)) => {
-                Err(format!("{} (after {} attempts)", reason, DOWNLOAD_ATTEMPTS))
-            }
-        };
-        if result.is_err() {
+        let mut failures = Vec::new();
+        for url in urls {
+            println!("cargo:warning=Downloading {} from {}", name, url);
+            let result = match download(client, url, dest) {
+                Ok(_) => check(dest),
+                Err(DownloadError::Status(status)) => Err(format!("HTTP {}", status)),
+                Err(DownloadError::Transient(reason)) => {
+                    Err(format!("{} (after {} attempts)", reason, DOWNLOAD_ATTEMPTS))
+                }
+            };
+            let Err(reason) = result else {
+                return Ok(());
+            };
             let _ = fs::remove_file(dest);
+            println!("cargo:warning={} did not deliver {}: {}", url, name, reason);
+            failures.push(format!("  {}: {}", url, reason));
         }
-        result
+        Err(failures.join("\n"))
     }
 
     fn download_and_extract(target_dir: &Path, source: &Source) -> PathBuf {
         fs::create_dir_all(target_dir).expect("Failed to create target directory");
 
         let name = source.name;
-        let url = source.url();
-        println!("cargo:warning=Downloading {} from {}", name, url);
         let temp_file = target_dir.join(format!("{}.zip", name));
         // Nothing is unpacked before the archive has been checked.
         let check = |archive: &Path| match tree_digest(archive) {
@@ -1182,12 +1260,12 @@ mod build_tesseract {
             )),
             Err(e) => Err(format!("not a usable zip archive: {}", e)),
         };
-        if let Err(reason) = fetch(&http_client(), &url, &temp_file, check) {
+        if let Err(failures) = fetch(&http_client(), name, &source.locations(), &temp_file, check) {
             panic!(
-                "Failed to download {} from {}: {}. \
+                "Failed to download {}. Tried:\n{}\n\
                  See \"Building without network access\" in the README for building \
                  from sources that are already on disk.",
-                name, url, reason
+                name, failures
             );
         }
         println!("cargo:warning=Downloaded and verified {}", name);
@@ -1442,10 +1520,6 @@ mod build_tesseract {
             // present. The name is unique per process because the directory
             // is shared: another build (a second project, rust-analyzer) may
             // be fetching the same file.
-            let url = format!(
-                "https://github.com/tesseract-ocr/{}/raw/{}/{}",
-                repository, commit, filename
-            );
             let partial_path =
                 tessdata_dir.join(format!("{}.{}.part", filename, std::process::id()));
             let check = |file: &Path| {
@@ -1458,11 +1532,12 @@ mod build_tesseract {
                     Err(format!("the SHA-256 is {}, expected {}", actual, sha256))
                 }
             };
-            if let Err(reason) = fetch(&client, &url, &partial_path, check) {
+            let urls = tessdata_locations(&filename);
+            if let Err(failures) = fetch(&client, &filename, &urls, &partial_path, check) {
                 panic!(
-                    "Failed to download {} from {}: {}. \
+                    "Failed to download {}. Tried:\n{}\n\
                      Set TESSERACT_RS_SKIP_TESSDATA=1 to build without downloading traineddata.",
-                    filename, url, reason
+                    filename, failures
                 );
             }
 
