@@ -404,7 +404,7 @@ fn load_test_image(filename: &str) -> Result<(Vec<u8>, u32, u32), Box<dyn Error>
 
 ## Building
 
-The crate will automatically download and compile Tesseract and Leptonica during the build process. This may take some time on the first build, but subsequent builds will use the cached libraries.
+The crate will automatically download and compile Tesseract and Leptonica during the build process. This may take some time on the first build, but subsequent builds will use the cached libraries. A download that fails on a network error, a timeout or a server error is tried up to four times before the build stops.
 
 To clean the cache and force a rebuild:
 

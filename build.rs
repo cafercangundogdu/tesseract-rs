@@ -67,6 +67,7 @@ mod build_tesseract {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
+    use std::time::Duration;
 
     // Use specific release versions for stability.
     // NOTE: when bumping these, also update the Windows library name variants
@@ -586,36 +587,119 @@ mod build_tesseract {
         dir
     }
 
-    fn download_and_extract(target_dir: &Path, url: &str, name: &str) -> PathBuf {
-        use reqwest::blocking::Client;
+    /// How often a download is attempted before the build gives up.
+    const DOWNLOAD_ATTEMPTS: u32 = 4;
 
-        fs::create_dir_all(target_dir).expect("Failed to create target directory");
+    /// Why a download did not succeed.
+    enum DownloadError {
+        /// An answer that asking again will not change, such as 404.
+        Status(reqwest::StatusCode),
+        /// A network error, a timeout, or a status servers use when they are
+        /// overloaded.
+        Transient(String),
+    }
 
-        let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
+    fn http_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(300))
             .build()
-            .expect("Failed to create HTTP client");
+            .expect("Failed to create HTTP client")
+    }
 
-        println!("cargo:warning=Downloading {} from {}", name, url);
-        let mut response = client.get(url).send().expect("Failed to download archive");
+    /// Download `url` into the file `dest` and return its size.
+    ///
+    /// Failures that can pass on their own are tried again after a pause.
+    /// GitHub answers with a 5xx or drops a connection every now and then,
+    /// and that should not fail a build.
+    fn download(
+        client: &reqwest::blocking::Client,
+        url: &str,
+        dest: &Path,
+    ) -> Result<u64, DownloadError> {
+        let mut attempt = 1;
+        loop {
+            let reason = match download_once(client, url, dest) {
+                Ok(bytes) => return Ok(bytes),
+                Err(DownloadError::Transient(reason)) if attempt < DOWNLOAD_ATTEMPTS => reason,
+                Err(error) => {
+                    let _ = fs::remove_file(dest);
+                    return Err(error);
+                }
+            };
+            let pause = Duration::from_secs(1 << attempt);
+            println!(
+                "cargo:warning=Downloading {} failed ({}). Attempt {} of {} follows in {} s",
+                url,
+                reason,
+                attempt + 1,
+                DOWNLOAD_ATTEMPTS,
+                pause.as_secs()
+            );
+            std::thread::sleep(pause);
+            attempt += 1;
+        }
+    }
 
-        if !response.status().is_success() {
-            panic!("Failed to download {}: HTTP {}", name, response.status());
+    fn download_once(
+        client: &reqwest::blocking::Client,
+        url: &str,
+        dest: &Path,
+    ) -> Result<u64, DownloadError> {
+        let mut response = client
+            .get(url)
+            .send()
+            .map_err(|e| DownloadError::Transient(error_chain(&e)))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let transient = status.is_server_error()
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+            return Err(if transient {
+                DownloadError::Transient(format!("HTTP {}", status))
+            } else {
+                DownloadError::Status(status)
+            });
         }
 
-        let mut content = Vec::new();
+        let mut file = fs::File::create(dest)
+            .unwrap_or_else(|e| panic!("Failed to create {}: {}", dest.display(), e));
         response
-            .copy_to(&mut content)
-            .expect("Failed to read archive content");
+            .copy_to(&mut file)
+            .map_err(|e| DownloadError::Transient(error_chain(&e)))
+    }
 
-        println!(
-            "cargo:warning=Downloaded {} bytes for {}",
-            content.len(),
-            name
-        );
+    /// An error with its causes. reqwest keeps the part that says what went
+    /// wrong, such as "connection refused", in the source chain.
+    fn error_chain(error: &dyn std::error::Error) -> String {
+        let mut text = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            text.push_str(": ");
+            text.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        text
+    }
 
+    fn download_and_extract(target_dir: &Path, url: &str, name: &str) -> PathBuf {
+        fs::create_dir_all(target_dir).expect("Failed to create target directory");
+
+        println!("cargo:warning=Downloading {} from {}", name, url);
         let temp_file = target_dir.join(format!("{}.zip", name));
-        fs::write(&temp_file, content).expect("Failed to write archive to file");
+        match download(&http_client(), url, &temp_file) {
+            Ok(bytes) => println!("cargo:warning=Downloaded {} bytes for {}", bytes, name),
+            Err(DownloadError::Status(status)) => {
+                panic!("Failed to download {}: HTTP {}", name, status)
+            }
+            Err(DownloadError::Transient(reason)) => panic!(
+                "Failed to download {} from {} after {} attempts: {}. \
+                 See \"Building without network access\" in the README for building \
+                 from sources that are already on disk.",
+                name, url, DOWNLOAD_ATTEMPTS, reason
+            ),
+        }
 
         let extract_dir = target_dir.join(name);
         extract_archive(&temp_file, &extract_dir, name);
@@ -693,10 +777,7 @@ mod build_tesseract {
         let tessdata_dir = project_dir.join("tessdata");
         fs::create_dir_all(&tessdata_dir).expect("Failed to create Tessdata directory");
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
-            .build()
-            .expect("Failed to create HTTP client");
+        let client = http_client();
 
         for lang in languages {
             let lang = lang.as_ref();
@@ -711,41 +792,30 @@ mod build_tesseract {
                 continue;
             }
 
-            let url = format!("{}{}", TESSDATA_BASE_URL, filename);
-            let mut response = client
-                .get(&url)
-                .send()
-                .unwrap_or_else(|e| panic!("Failed to download {}: {}", filename, e));
-
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                panic!(
-                    "No traineddata found for language '{}' ({}). \
-                     See https://github.com/tesseract-ocr/tessdata_best for the available codes.",
-                    lang, url
-                );
-            }
-            if !response.status().is_success() {
-                panic!(
-                    "Failed to download {}: HTTP {}",
-                    filename,
-                    response.status()
-                );
-            }
-
             // Download under a temporary name and rename once complete, so an
             // interrupted build never leaves a truncated file that later
             // builds would treat as already present. The name is unique per
             // process because the directory is shared: another build (a
             // second project, rust-analyzer) may be fetching the same file.
+            let url = format!("{}{}", TESSDATA_BASE_URL, filename);
             let partial_path =
                 tessdata_dir.join(format!("{}.{}.part", filename, std::process::id()));
-            let mut dest = fs::File::create(&partial_path).expect("Failed to create file");
-            if let Err(e) = response.copy_to(&mut dest) {
-                drop(dest);
-                let _ = fs::remove_file(&partial_path);
-                panic!("Failed to write {}: {}", filename, e);
+            match download(&client, &url, &partial_path) {
+                Ok(_) => {}
+                Err(DownloadError::Status(reqwest::StatusCode::NOT_FOUND)) => panic!(
+                    "No traineddata found for language '{}' ({}). \
+                     See https://github.com/tesseract-ocr/tessdata_best for the available codes.",
+                    lang, url
+                ),
+                Err(DownloadError::Status(status)) => {
+                    panic!("Failed to download {}: HTTP {}", filename, status)
+                }
+                Err(DownloadError::Transient(reason)) => panic!(
+                    "Failed to download {} from {} after {} attempts: {}. \
+                     Set TESSERACT_RS_SKIP_TESSDATA=1 to build without downloading traineddata.",
+                    filename, url, DOWNLOAD_ATTEMPTS, reason
+                ),
             }
-            drop(dest);
 
             if let Err(e) = fs::rename(&partial_path, &file_path) {
                 let _ = fs::remove_file(&partial_path);
