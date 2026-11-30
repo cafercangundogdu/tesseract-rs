@@ -395,11 +395,8 @@ mod build_tesseract {
             additional_defines.push(("CMAKE_OSX_DEPLOYMENT_TARGET".to_string(), deployment_target));
         } else if target_cfg("ENV") == "msvc" {
             cxx_flags.extend(["/EHsc", "/MP", "/std:c++17"].map(String::from));
-            // Temporary experiment for one CI run: /U__ARM_ARCH_ISA_A64 did
-            // not keep simddetect.cpp from referring to the NEON functions.
-            // Without FAST_FLOAT those references are not compiled.
             if target_cfg("ARCH") == "aarch64" {
-                additional_defines.push(("FAST_FLOAT".to_string(), "OFF".to_string()));
+                cxx_flags.push(hide_arm_isa_macro());
             }
             // No /MD or /MT here: the runtime is selected through
             // CMAKE_MSVC_RUNTIME_LIBRARY below, and a flag in the per-config
@@ -446,6 +443,32 @@ mod build_tesseract {
         ));
 
         (cxx_flags, additional_defines)
+    }
+
+    /// A flag that makes Tesseract 5.5.5 link for ARM64 with MSVC.
+    ///
+    /// Since 5.5.5 simddetect.cpp refers to the NEON functions whenever the
+    /// compiler defines `__ARM_ARCH_ISA_A64`, which MSVC 19.52 (Visual Studio
+    /// 2026) does. The functions are not there: Tesseract's CMake files do
+    /// not build the NEON sources for "ARM64", the processor name on Windows,
+    /// and MSVC cannot compile two of the three. Linking ends with eight
+    /// unresolved externals.
+    ///
+    /// `/U` does not remove this macro. A header with `#undef` that is
+    /// included ahead of every source file does, and Tesseract then uses its
+    /// generic code, as 5.5.2 did on this target.
+    ///
+    /// Remove this when the bundled Tesseract links without it. That takes a
+    /// release whose NEON code builds with MSVC (see
+    /// tesseract-ocr/tesseract#4635) or one that no longer refers to it there.
+    fn hide_arm_isa_macro() -> String {
+        let header = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"))
+            .join("hide_arm_arch_isa_a64.h");
+        fs::write(&header, "#undef __ARM_ARCH_ISA_A64\n")
+            .unwrap_or_else(|e| panic!("Failed to write {}: {}", header.display(), e));
+        // Forward slashes, because CMake writes the flags into CMake files,
+        // where a backslash starts an escape sequence. Quotes for spaces.
+        format!("/FI\"{}\"", header.display().to_string().replace('\\', "/"))
     }
 
     /// The oldest macOS the C++ code can target: the first release with
