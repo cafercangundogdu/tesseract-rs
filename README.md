@@ -509,9 +509,22 @@ Versions up to 0.4.x chose the compiler themselves: `g++` on Linux, and `clang++
 
 The compiler is not part of the cache layout. Run a build with `CARGO_CLEAN=1` after changing it.
 
+### Verification of downloads
+
+Everything the build downloads is checked before it is used:
+
+- Traineddata comes from a fixed commit of its repository, and each file has to match the SHA-256 that this crate lists for it in `build/tessdata_checksums.rs`.
+- The Leptonica and Tesseract sources are the archives of the release tags. Their contents are checked, not the archive file: the build computes a SHA-256 over the paths and contents of the files in the archive and compares it with the value in `build.rs`. An archive that is packed again with the same files still passes.
+
+A download that does not match is deleted, and the build stops with the expected and the actual digest. A language that the repository does not have stops the build before anything is requested.
+
+What is already on disk is not checked: sources named by `TESSERACT_RS_LEPTONICA_SRC` and `TESSERACT_RS_TESSERACT_SRC`, a source directory that exists in the cache (`build/<crate version>/third_party/leptonica` and `tesseract`), and `<lang>.traineddata` files that exist in the tessdata directory. Whoever places them there, for example a packager who fills the cache before the build, decides what they contain.
+
+`scripts/source-digest.py` prints the digest for a source archive or an unpacked tree, and `scripts/update-tessdata-checksums.sh` regenerates the traineddata list.
+
 ### Building without network access
 
-The build downloads the Leptonica and Tesseract sources and the default traineddata files. Each download can be replaced or switched off:
+The build downloads the Leptonica and Tesseract sources and the traineddata files. Each download can be replaced or switched off:
 
 ```bash
 TESSERACT_RS_LEPTONICA_SRC=/path/to/leptonica-1.87.0 \
