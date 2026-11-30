@@ -107,7 +107,7 @@ impl ResultIterator {
         let mut pointsize = 0;
         let mut font_id = 0;
 
-        let result = unsafe {
+        let font_name = unsafe {
             TessResultIteratorWordFontAttributes(
                 *handle,
                 &mut is_bold,
@@ -121,7 +121,7 @@ impl ResultIterator {
             )
         };
 
-        if result == 0 {
+        if font_name.is_null() {
             Err(TesseractError::InvalidParameterError)
         } else {
             Ok((
@@ -331,7 +331,7 @@ extern "C" {
         is_smallcaps: *mut c_int,
         pointsize: *mut c_int,
         font_id: *mut c_int,
-    ) -> c_int;
+    ) -> *const c_char;
     pub fn TessResultIteratorWordIsFromDictionary(handle: *mut c_void) -> c_int;
     pub fn TessResultIteratorWordIsNumeric(handle: *mut c_void) -> c_int;
     pub fn TessResultIteratorSymbolIsSuperscript(handle: *mut c_void) -> c_int;
