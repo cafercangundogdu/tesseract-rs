@@ -128,6 +128,9 @@ const TESSDATA_DIR: &str = match option_env!("TESSERACT_RS_TESSDATA_DIR") {
 /// `TESSERACT_RS_TESSDATA_VARIANT` set to `fast` or `standard` returns
 /// `tessdata_fast` or `tessdata_standard` in its place.
 ///
+/// The variables are read when the function is called, not when the crate is
+/// built.
+///
 /// Returns `None` when neither is available, for example without `HOME`.
 /// The path is not checked. It does not exist on a machine the crate was not
 /// built on, and it is not where the files are when the build had to keep its

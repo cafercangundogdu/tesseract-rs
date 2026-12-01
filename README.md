@@ -50,7 +50,7 @@ Any language from the top level of [tessdata_best](https://github.com/tesseract-
 | `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets. Needs a C++ compiler for the [wrappers that catch exceptions](#c-exceptions) |
 | `embed-tessdata` | Embeds traineddata in the binary. Enables `build-tesseract` |
 
-One of `bundled` and `use-system-tesseract` has to be enabled.
+One of `bundled` and `use-system-tesseract` has to be enabled. When both are enabled, `use-system-tesseract` is used. `embed-tessdata` enables `bundled` and `download` in either case.
 
 ## Using a system-installed Tesseract
 
@@ -81,14 +81,15 @@ locate language data. A system build downloads no traineddata, so
 the tests of this crate in system mode, set `TESSDATA_PREFIX` to a directory
 that holds `eng.traineddata` and `tur.traineddata`.
 
-The bindings declare functions that Tesseract has had since 5.4
-(`TessBaseAPIGetGradient`, `TessPAGERendererCreate`); older 5.x releases lack
-them. CI runs the tests against the Tesseract that Ubuntu, Homebrew and vcpkg
+The crate compiles its wrappers against the `capi.h` of the installed
+Tesseract, so a release that lacks one of the functions it uses fails to
+build. CI runs the tests against the Tesseract that Ubuntu, Homebrew and vcpkg
 ship, currently 5.5.
 
 With `default-features = false` the build script depends on the `pkg-config`,
 `vcpkg` and `cc` crates, five crates with the two that `cc` uses. CMake and
-the HTTP client are not compiled.
+the HTTP client are not compiled. `embed-tessdata` brings them back, because
+it enables `build-tesseract`.
 
 This mode needs a C++17 compiler as well. The crate compiles one small C++
 file against the headers of the installed Tesseract (see
@@ -159,21 +160,13 @@ tesseract-rs image.png
 tesseract-rs -l eng+tur --psm 6 -o hocr scanned.png
 ```
 
-For development and testing, you'll also need these dependencies:
-
-```toml
-[dev-dependencies]
-image = "0.25.10"
-imageproc = "0.27.0"
-```
-
 ## System Requirements
 
 To build this crate, you need:
 
-- A C++ compiler (e.g., gcc, clang)
-- CMake
-- Internet connection (for downloading Tesseract training data)
+- A C++17 compiler (e.g., gcc, clang, MSVC)
+- CMake, for the bundled build (`bundled`)
+- Network access when the build has to download sources or traineddata (`download`)
 - Rust 1.88 or later
 
 ## Environment Variables
@@ -183,19 +176,21 @@ The following environment variables affect the build and test process:
 ### Build Variables
 
 - `CARGO_CLEAN`: If set, removes the cached build for the current target before building
-- `RUSTC_WRAPPER`: If set to "sccache", enables compiler caching with sccache
+- `RUSTC_WRAPPER`: When it names sccache, the `cc` crate compiles the C++ wrappers through it. The CMake builds of Leptonica and Tesseract do not go through it on Linux, macOS and FreeBSD
 - `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`: The C and C++ compilers and extra flags for the bundled build, in the forms the `cc` crate understands (including per-target names such as `CXX_aarch64_unknown_linux_gnu`)
-- `CXXSTDLIB`: The C++ runtime library to link, for example `stdc++` or `c++`. Defaults to libc++ on macOS and FreeBSD, to `c++_shared` on Android and to libstdc++ elsewhere
+- `CXXSTDLIB`, `CXXSTDLIB_<target>`: The C++ runtime library to link, for example `stdc++` or `c++`. Defaults to libc++ on Apple targets, FreeBSD and OpenBSD, to `c++_shared` on Android, to none on MSVC and to libstdc++ elsewhere
 - `MACOSX_DEPLOYMENT_TARGET`: The macOS version to build for. Tesseract needs 10.15 or later, so lower values are raised to 10.15 with a build warning
 - `TESSERACT_RS_CACHE_DIR`: Absolute path of the cache directory. Overrides the per-user default described below
-- `HOME` (Unix) or `APPDATA` (Windows): Used for the default cache directory location
+- `HOME` (`USER` if unset) on macOS, Linux and FreeBSD, `APPDATA` (`USERPROFILE` if unset) on Windows: Used for the default cache directory location. Other systems have no per-user default
 - `TESSERACT_RS_TESSDATA_LANGUAGES`: Comma-separated languages whose traineddata the bundled build downloads (default: `eng,tur`)
 - `TESSERACT_RS_TESSDATA_VARIANT`: The models to download: `best` (default), `fast` or `standard` (see [Languages and models](#languages-and-models))
 - `TESSERACT_EMBED_LANGUAGES`: Comma-separated languages to embed with the `embed-tessdata` feature (default: the languages in `TESSERACT_RS_TESSDATA_LANGUAGES`)
 - `TESSERACT_RS_LEPTONICA_SRC`, `TESSERACT_RS_TESSERACT_SRC`: Absolute path of a source directory or zip archive to build from instead of downloading (see [Building without network access](#building-without-network-access))
 - `TESSERACT_RS_MIRROR`: Base URL of a mirror that every download is tried from first (see [Download locations and mirrors](#download-locations-and-mirrors))
 - `TESSERACT_RS_SKIP_TESSDATA`: Set to `1` to download no traineddata during the build. With `embed-tessdata` the languages to embed must then already be in the `tessdata` directory
-- `VCPKG_ROOT`, `VCPKGRS_TRIPLET`, `VCPKGRS_DYNAMIC`, `VCPKGRS_DISABLE`: Where and how `use-system-tesseract` looks for Tesseract in vcpkg on Windows (see [Windows](#windows))
+- `VCPKG_ROOT`, `VCPKGRS_TRIPLET`, `VCPKGRS_DYNAMIC`, `VCPKGRS_DISABLE`, `VCPKGRS_NO_TESSERACT`: Where and how `use-system-tesseract` looks for Tesseract in vcpkg on Windows (see [Windows](#windows))
+- `TESSERACT_STATIC`, `PKG_CONFIG_ALL_STATIC` and the other variables of the `pkg-config` crate: How `use-system-tesseract` links the library pkg-config finds (see [Windows](#windows))
+- `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_NDK`, `NDK_HOME`, `CMAKE_TOOLCHAIN_FILE`, `CMAKE_GENERATOR`: See [Android](#android)
 
 ### Test Variables
 
@@ -224,14 +219,14 @@ build without a writable home directory, the build keeps everything in cargo's
 The cache includes:
 
 - Compiled Tesseract and Leptonica libraries
-- Downloaded training data in the `tessdata` subdirectory: eng.traineddata and tur.traineddata for bundled builds, or the languages in `TESSERACT_RS_TESSDATA_LANGUAGES`, plus any language listed in `TESSERACT_EMBED_LANGUAGES` when `embed-tessdata` is enabled
+- Downloaded training data in `tessdata` (`tessdata_fast` or `tessdata_standard` for the other variants, see [Languages and models](#languages-and-models)): eng.traineddata and tur.traineddata for bundled builds, or the languages in `TESSERACT_RS_TESSDATA_LANGUAGES`, plus any language listed in `TESSERACT_EMBED_LANGUAGES` when `embed-tessdata` is enabled
 - Third-party source code
 
-The training data files are automatically downloaded and placed in the appropriate `tessdata` subdirectory during the build process. You don't need to manually set up the tessdata directory unless you want to use a custom location.
+The training data files are downloaded during the build process. You don't need to manually set up the tessdata directory unless you want to use a custom location.
 
 Set `TESSERACT_RS_SKIP_TESSDATA=1` if the build should not download them, for example when it has no network access or the program ships its own traineddata.
 
-The compiled library does not know this location. Pass the tessdata directory to `init()`, or set `TESSDATA_PREFIX` in the environment of the running program.
+The compiled library does not contain this location. `default_tessdata_dir()` works it out again when the program runs, from `TESSERACT_RS_CACHE_DIR`, `HOME` or `APPDATA` in the program's environment. If the build used `TESSERACT_RS_CACHE_DIR`, set it for the program too, pass the directory to `init()`, or set `TESSDATA_PREFIX`.
 
 Sources and compiled libraries are kept under `build/<crate version>/`, with one subdirectory per target (for example `x86_64-unknown-linux-gnu`). Different versions of this crate, different targets and, on Windows, different C runtimes therefore do not share build output. Compiler settings taken from the environment (`CC`, `CFLAGS`, ...) are not part of that layout, so run a build with `CARGO_CLEAN=1` after changing them. Directories that belong to versions you no longer use can be deleted. The tessdata directories are shared by all of them.
 
@@ -257,18 +252,9 @@ Each variant has a directory of its own, so the models of one are never used by 
 
 The project includes several integration tests that verify OCR functionality. To run the tests:
 
-1. Ensure you have the required test dependencies:
-
-   ```toml
-   [dev-dependencies]
-   image = "0.25.10"
-   imageproc = "0.27.0"
-   ```
-
-2. Run the tests:
-   ```bash
-   cargo test
-   ```
+```bash
+cargo test
+```
 
 Note: Setting `TESSDATA_PREFIX` is optional. If not set, the tests will use the default tessdata directory in the cache location. The tests are written for the default languages and models, and a few of them fail with the `fast` or `standard` models. If you want to use a custom tessdata directory, you can set it:
 
@@ -280,13 +266,7 @@ export TESSDATA_PREFIX=/path/to/custom/tessdata
 $env:TESSDATA_PREFIX="C:\path\to\custom\tessdata"
 ```
 
-Available test cases:
-
-- `test_multiple_languages_with_lstm`: Tests LSTM engine with multiple languages
-- `test_ocr_on_real_image`: Tests OCR on a sample English text image
-- `test_multiple_languages`: Tests recognition of mixed English and Turkish text
-- `test_digit_recognition`: Tests digit-only recognition with whitelist
-- `test_error_handling`: Tests error cases and invalid inputs
+The tests are in `tests/`; `tests/integration_test.rs` has the OCR tests on the images below.
 
 Test images are located in the `tests/test_images/` directory:
 
@@ -539,7 +519,7 @@ Some failures are not exceptions and still end the process: an assertion inside 
 
 ## Building
 
-The crate will automatically download and compile Tesseract and Leptonica during the build process. This may take some time on the first build, but subsequent builds will use the cached libraries. A download that fails on a network error, a timeout or a server error is tried up to four times, and after that from a second location, before the build stops.
+The crate will automatically download and compile Tesseract and Leptonica during the build process. This may take some time on the first build, but subsequent builds will use the cached libraries. Failed downloads are tried again, and from other locations (see [Download locations and mirrors](#download-locations-and-mirrors)).
 
 To clean the cache and force a rebuild:
 
@@ -551,7 +531,7 @@ CARGO_CLEAN=1 cargo build
 
 The bundled build uses the C and C++ compilers the `cc` crate selects for the target: `CC` and `CXX` when they are set, otherwise the default for the target, including cross compilers such as `aarch64-linux-gnu-g++`. `CFLAGS` and `CXXFLAGS` are passed on.
 
-The C++ runtime that gets linked is libc++ on macOS and FreeBSD and libstdc++ elsewhere, including musl. On Android it is the shared libc++ of the NDK (see [Android](#android)). Set `CXXSTDLIB` to link another one. To build with clang and libc++ on Linux:
+The C++ runtime that gets linked is libc++ on Apple targets, FreeBSD and OpenBSD, none on MSVC and libstdc++ elsewhere, including musl. On Android it is the shared libc++ of the NDK (see [Android](#android)). Set `CXXSTDLIB` to link another one. To build with clang and libc++ on Linux:
 
 ```bash
 CC=clang CXX=clang++ CXXFLAGS=-stdlib=libc++ CXXSTDLIB=c++ cargo build
@@ -568,7 +548,7 @@ Everything the build downloads is checked before it is used:
 - Traineddata comes from a fixed commit of its repository, and each file has to match the SHA-256 that this crate lists for it in `build/tessdata_checksums.rs`.
 - The Leptonica and Tesseract sources are the archives of the release tags. Their contents are checked, not the archive file: the build computes a SHA-256 over the paths and contents of the files in the archive and compares it with the value in `build.rs`. An archive that is packed again with the same files still passes.
 
-A download that does not match is deleted, and the build stops with the expected and the actual digest. A language that the repository does not have stops the build before anything is requested.
+A download that does not match is deleted, and the next location is tried (see [Download locations and mirrors](#download-locations-and-mirrors)). The message of a build that stops lists the expected and the actual digest for each location. A language that the repository does not have stops the build before anything is requested.
 
 What is already on disk is not checked: sources named by `TESSERACT_RS_LEPTONICA_SRC` and `TESSERACT_RS_TESSERACT_SRC`, a source directory that exists in the cache (`build/<crate version>/third_party/leptonica` and `tesseract`), and `<lang>.traineddata` files that exist in the tessdata directory. Whoever places them there, for example a packager who fills the cache before the build, decides what they contain.
 
@@ -585,7 +565,7 @@ Each file has more than one location, and the build tries them in order. It move
 | Sources | `github.com/<owner>/<project>/archive/refs/tags/<version>.zip`, then the same archive from `codeload.github.com`, the host that URL redirects to |
 | Traineddata | `raw.githubusercontent.com`, then `cdn.jsdelivr.net` |
 
-jsDelivr serves no file above 20 MB. All models of the `best` and `fast` variants are smaller. In the `standard` variant `chi_sim`, `chi_tra`, `deu_latf`, `eng`, `fin`, `jpn` and `nld` are larger and have the first location only.
+jsDelivr serves no file above 20 MB. All models of the `best` and `fast` variants are smaller. In the `standard` variant `chi_sim`, `chi_tra`, `deu_latf`, `eng`, `fin`, `jpn` and `nld` are larger, so jsDelivr cannot deliver them and only the first location can.
 
 `TESSERACT_RS_MIRROR` names a base URL that is tried before these, for example a file server in a company network:
 
@@ -695,7 +675,7 @@ To link the runtime into your library instead, set `CXXSTDLIB=c++_static`. Nothi
 
 #### Traineddata on Android
 
-The build downloads traineddata to the machine it runs on, not to the device, and `default_tessdata_dir()` returns `None` on Android. An app brings the files itself:
+The build downloads traineddata to the machine it runs on, not to the device, and `default_tessdata_dir()` returns `None` on Android unless `TESSERACT_RS_CACHE_DIR` is set in the environment of the app. An app brings the files itself:
 
 - With the `embed-tessdata` feature they are compiled into the library, and `init_embedded()` needs no files.
 - Files that ship as assets can be read into memory and passed to `init_5()`.
