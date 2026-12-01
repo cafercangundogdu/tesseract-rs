@@ -14,8 +14,9 @@ Options:
   -l, --lang <LANG>     Language(s) to use (default: eng)
   -p, --psm <MODE>      Page segmentation mode 0-13 (default: 3 = auto)
   -t, --tessdata <DIR>  Tessdata directory (default: TESSDATA_PREFIX, then
-                        `tesseract --print-tessdata-dir`, then the
-                        compiled-in default)
+                        `tesseract --print-tessdata-dir`, then the first of
+                        the bundled build's directory and the usual system
+                        directories that has eng.traineddata)
   -o, --output <FMT>    Output format: txt, hocr, tsv (default: txt)
   -v, --version         Print version and exit
   -h, --help            Print this help and exit

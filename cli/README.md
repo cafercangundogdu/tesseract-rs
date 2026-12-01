@@ -16,7 +16,7 @@ tesseract-rs -o hocr scanned.png > result.hocr
 | ------ | ----------- |
 | `-l, --lang <LANG>` | Language(s) to use (default: `eng`) |
 | `-p, --psm <MODE>` | Page segmentation mode 0-13 (default: 3 = auto) |
-| `-t, --tessdata <DIR>` | Tessdata directory (default: `TESSDATA_PREFIX`, then `tesseract --print-tessdata-dir`, then the compiled-in default) |
+| `-t, --tessdata <DIR>` | Tessdata directory (default: `TESSDATA_PREFIX`, then `tesseract --print-tessdata-dir`, then the first of the bundled build's directory and the usual system directories that has `eng.traineddata`) |
 | `-o, --output <FMT>` | Output format: `txt`, `hocr`, `tsv` (default: `txt`) |
 | `-v, --version` | Print version |
 | `-h, --help` | Print help |
@@ -24,7 +24,7 @@ tesseract-rs -o hocr scanned.png > result.hocr
 ## Install
 
 ```sh
-# Bundled Tesseract (compiled from source, no system dependency)
+# Bundled Tesseract (compiled from source; needs CMake and a C++ compiler)
 cargo install tesseract-rs-cli
 
 # Or link against a system Tesseract (Homebrew)
