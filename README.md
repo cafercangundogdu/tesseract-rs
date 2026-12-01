@@ -5,9 +5,10 @@
 ## Features
 
 - Safe Rust bindings for Tesseract OCR
-- Built-in compilation of Tesseract and Leptonica
-- Automatic download of Tesseract training data (English and Turkish unless you choose other languages)
+- Built-in compilation of Tesseract and Leptonica, or linking an installed Tesseract found through pkg-config or vcpkg
+- Automatic download of Tesseract training data (English and Turkish unless you choose other languages), verified against pinned checksums
 - High-level Rust API for common OCR tasks
+- C++ exceptions from Tesseract are returned as errors
 - Caching of compiled libraries for faster subsequent builds
 - Support for multiple operating systems (Linux, macOS, Windows, FreeBSD, Android)
 - Optional embedded tessdata for single-binary deployment
@@ -707,6 +708,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - [Michael Stowe](https://github.com/mwstowe) — FreeBSD support and embedded tessdata
 - [Yage](https://github.com/YageGeng) — deflate-only `zip` configuration
 - [York Xiang](https://github.com/bombless) — Windows `$HOME` handling
+- [Waquo](https://github.com/Waquo) — Windows build fixes, and building the bundled sources without patching them
+- [Phil-Fan](https://github.com/Phil-Fan) — reuse of an installed library when the cache copy is blocked
 
 ## Contributing
 

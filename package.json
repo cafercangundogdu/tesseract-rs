@@ -1,6 +1,5 @@
 {
   "name": "tesseract-rs",
-  "version": "0.2.0",
   "private": true,
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",

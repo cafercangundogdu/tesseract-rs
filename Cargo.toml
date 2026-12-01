@@ -28,9 +28,6 @@ exclude = [
     ".cargo/",
     "package.json",
     ".commitlintrc.json",
-    ".crate-ignore",
-    ".gitmodules",
-    "init-submodules.sh",
     "setup-hooks.sh",
 ]
 
