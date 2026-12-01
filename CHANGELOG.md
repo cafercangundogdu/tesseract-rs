@@ -5,6 +5,108 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-01
+
+### BREAKING CHANGES
+- `TesseractError` has a new variant, `Exception(String)`, and is
+  `#[non_exhaustive]`. A `match` on it needs a wildcard arm (#77).
+- `use-system-tesseract` needs a C++17 compiler. The crate compiles a small
+  C++ file against the headers of the installed Tesseract (#77).
+- The features `cc`, `cmake`, `zip`, `reqwest`, `pkg-config` and `glob` are
+  gone. They only existed because optional build dependencies had those
+  names, and `glob` was not used at all (#76, #85).
+
+### Added
+- C++ exceptions from Tesseract are caught before they reach Rust, where they
+  ended the process. Functions that return `Result` return
+  `TesseractError::Exception` with the type of the exception and its message.
+  With the bundled Tesseract 5.5.5 this happens in
+  `get_available_languages()` after `init()` on a directory that does not
+  exist, and in `init()` when `TESSDATA_PREFIX` names a path that cannot be
+  examined. `TesseractAPI::new()`, `TesseractAPI::version()` and
+  `TessMonitor::new()` panic instead, and dropping a value ignores the
+  exception (#77).
+- The bundled build works for Android: `aarch64-linux-android`,
+  `armv7-linux-androideabi`, `x86_64-linux-android` and `i686-linux-android`,
+  with the NDK set up by cargo-ndk, by Tauri or through `CC_<target>`. The
+  C++ runtime is `c++_shared` unless `CXXSTDLIB` says otherwise (#78).
+- `use-system-tesseract` finds Tesseract in a vcpkg installation on MSVC
+  targets and links it with everything it depends on. The triplet follows the
+  C runtime of the build; `VCPKGRS_TRIPLET` and `VCPKGRS_DYNAMIC` change it.
+  pkg-config is asked when vcpkg has no Tesseract (#75).
+- `TESSERACT_RS_TESSDATA_LANGUAGES` sets the languages the bundled build
+  downloads, and `TESSERACT_RS_TESSDATA_VARIANT` the models: `best`, `fast`
+  or `standard`. Each variant has its own directory in the cache, and
+  `default_tessdata_dir()` returns the one the crate was built with (#76).
+- Everything the build downloads is verified. Traineddata comes from a fixed
+  commit of its repository and has to match a SHA-256 listed in the crate.
+  The Leptonica and Tesseract sources are checked by a SHA-256 over the paths
+  and contents of the files in the archive. Sources and traineddata that are
+  already on disk are used as they are (#76).
+- A download that fails at one location is tried at a second one.
+  `TESSERACT_RS_MIRROR` names a mirror that is tried first;
+  `scripts/fill-mirror.sh` fills one (#76).
+- The features `bundled` and `download`. `bundled` compiles the bundled
+  sources, `download` lets the build fetch what is missing, and
+  `build-tesseract`, still the default, is both. With `bundled` alone the
+  HTTP client is not compiled, and the sources and traineddata have to be on
+  disk (#76).
+
+### Changed
+- `use-system-tesseract` no longer enables `build-tesseract`. With
+  `default-features = false` CMake, zip and the HTTP client are not compiled
+  (#76).
+- A language that the traineddata repository does not have stops the build
+  before anything is downloaded (#76).
+- `TESSERACT_EMBED_LANGUAGES` falls back to the languages in
+  `TESSERACT_RS_TESSDATA_LANGUAGES` (#76).
+- The dependency on `libc` is removed. It was not used (#76).
+- The published crate no longer contains the repository's CI, hook and cargo
+  configuration (#85).
+
+### Fixed
+- A source directory in the cache was used again after the bundled version
+  had changed under the same crate version. The build records what it
+  unpacked and fetches the sources again when that is not the pinned version
+  (#76).
+
+## [0.5.2] - 2026-12-01
+
+### Security
+- The bundled Tesseract is 5.5.5 instead of 5.5.2. Upstream fixed 28 security
+  advisories in 5.5.3, 5.5.4 and 5.5.5, most of them crashes, out-of-bounds
+  reads and endless loops on crafted images or traineddata files (#71).
+- `PageIterator::paragraph_info()` wrote past two variables on its stack.
+  Tesseract writes the two flags as 4-byte integers, and the function passed
+  pointers to 1-byte booleans (#80).
+
+### Changed
+- Recognition results can differ from 0.5.1 on some inputs. The layout
+  analysis of Tesseract 5.5.5 finds more text, for example small words
+  between lines of large text and text at the edge of the image (#71).
+- Dependencies are updated: cc 1.12.0, reqwest 0.13.5, thiserror 2.0.21 and
+  pkg-config 0.3.34 (#72).
+
+### Fixed
+- On FreeBSD `init()` could fail with `InitError` at random when several
+  threads called it at the same time. FreeBSD's libthr can hand the same
+  `FILE` to two threads whose first `fopen()` calls coincide, and Tesseract
+  reads traineddata with `fopen()`. `TesseractAPI::new()` now opens and
+  closes a file once per process before Tesseract does (#84).
+- `PageIterator::orientation()` and `PageIterator::paragraph_info()` could
+  return `InvalidParameterError` at random. The C functions return nothing,
+  and the bindings read a return value. Both return `Ok` now (#80).
+- `PageIterator::paragraph_info()` returned two flags that Tesseract had not
+  set when there is no paragraph model. This affects `use-system-tesseract`
+  with a Tesseract older than 5.5.5, which leaves them uninitialised. They
+  are `false` now in that case (#81).
+- `ResultIterator::word_font_attributes()` tested half of a pointer to decide
+  whether there is font information. The declaration now matches the C API,
+  as does that of the function behind `get_text_direction()` (#80).
+- The doc examples of `init_embedded()` and `embedded_languages()` did not
+  compile: they applied `?` to `TesseractAPI::new()`, which does not return
+  a `Result` (#74).
+
 ## [0.5.1] - 2026-11-30
 
 ### Fixed
