@@ -25,7 +25,7 @@ npm install
 
 # Setup husky
 echo "Setting up Git hooks..."
-npx husky install
+npx husky
 
 # Make hooks executable
 chmod +x .husky/commit-msg
