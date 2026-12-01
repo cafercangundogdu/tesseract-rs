@@ -19,14 +19,14 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tesseract-rs = { version = "0.5.1", features = ["build-tesseract"] }
+tesseract-rs = { version = "0.6.0", features = ["build-tesseract"] }
 ```
 
 For single-binary deployment with embedded tessdata:
 
 ```toml
 [dependencies]
-tesseract-rs = { version = "0.5.1", features = ["embed-tessdata"] }
+tesseract-rs = { version = "0.6.0", features = ["embed-tessdata"] }
 ```
 
 By default the languages the build downloads are embedded: English and Turkish, or the ones in `TESSERACT_RS_TESSDATA_LANGUAGES`. To embed other languages than the build downloads, set the `TESSERACT_EMBED_LANGUAGES` environment variable during build:
@@ -62,7 +62,7 @@ the `tesseract` port of vcpkg:
 
 ```toml
 [dependencies]
-tesseract-rs = { version = "0.5.1", default-features = false, features = ["use-system-tesseract"] }
+tesseract-rs = { version = "0.6.0", default-features = false, features = ["use-system-tesseract"] }
 ```
 
 ```bash
@@ -616,7 +616,7 @@ A build that never downloads can leave out the `download` feature. The HTTP clie
 
 ```toml
 [dependencies]
-tesseract-rs = { version = "0.5.1", default-features = false, features = ["bundled"] }
+tesseract-rs = { version = "0.6.0", default-features = false, features = ["bundled"] }
 ```
 
 Without `download` the sources have to be named by the two variables or be in the cache directory already, as `build/<crate version>/third_party/leptonica` and `tesseract`. The traineddata has to be in the tessdata directory, unless `TESSERACT_RS_SKIP_TESSDATA` is set. When something is missing the build stops and says what it is and how to supply it.
