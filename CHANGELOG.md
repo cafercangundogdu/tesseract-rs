@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-01
+
+### Security
+- The bundled Tesseract is 5.5.5 instead of 5.5.2. Upstream fixed 28 security
+  advisories in 5.5.3, 5.5.4 and 5.5.5, most of them crashes, out-of-bounds
+  reads and endless loops on crafted images or traineddata files (#71).
+- `PageIterator::paragraph_info()` wrote past two variables on its stack.
+  Tesseract writes the two flags as 4-byte integers, and the function passed
+  pointers to 1-byte booleans (#80).
+
+### Changed
+- Recognition results can differ from 0.5.1 on some inputs. The layout
+  analysis of Tesseract 5.5.5 finds more text, for example small words
+  between lines of large text and text at the edge of the image (#71).
+- Dependencies are updated: cc 1.12.0, reqwest 0.13.5, thiserror 2.0.21 and
+  pkg-config 0.3.34 (#72).
+
+### Fixed
+- On FreeBSD `init()` could fail with `InitError` at random when several
+  threads called it at the same time. FreeBSD's libthr can hand the same
+  `FILE` to two threads whose first `fopen()` calls coincide, and Tesseract
+  reads traineddata with `fopen()`. `TesseractAPI::new()` now opens and
+  closes a file once per process before Tesseract does (#84).
+- `PageIterator::orientation()` and `PageIterator::paragraph_info()` could
+  return `InvalidParameterError` at random. The C functions return nothing,
+  and the bindings read a return value. Both return `Ok` now (#80).
+- `PageIterator::paragraph_info()` returned two flags that Tesseract had not
+  set when there is no paragraph model. This affects `use-system-tesseract`
+  with a Tesseract older than 5.5.5, which leaves them uninitialised. They
+  are `false` now in that case (#81).
+- `ResultIterator::word_font_attributes()` tested half of a pointer to decide
+  whether there is font information. The declaration now matches the C API,
+  as does that of the function behind `get_text_direction()` (#80).
+- The doc examples of `init_embedded()` and `embedded_languages()` did not
+  compile: they applied `?` to `TesseractAPI::new()`, which does not return
+  a `Result` (#74).
+
 ## [0.5.1] - 2026-11-30
 
 ### Fixed
