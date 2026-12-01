@@ -19,7 +19,20 @@ categories = ["external-ffi-bindings", "computer-vision", "text-processing"]
 build = "build.rs"
 links = "tesseract"
 rust-version = "1.88"
-exclude = ["tessdata/*", "third_party/*", "cli/*"]
+exclude = [
+    "tessdata/*",
+    "third_party/*",
+    "cli/*",
+    ".github/",
+    ".husky/",
+    ".cargo/",
+    "package.json",
+    ".commitlintrc.json",
+    ".crate-ignore",
+    ".gitmodules",
+    "init-submodules.sh",
+    "setup-hooks.sh",
+]
 
 [dependencies]
 thiserror = "2.0.21"
@@ -48,14 +61,14 @@ default = ["build-tesseract"]
 build-tesseract = ["bundled", "download"]
 # Compile the bundled Leptonica and Tesseract sources. Without `download` the
 # sources and the traineddata have to be on disk.
-bundled = ["cc", "cmake", "zip"]
+bundled = ["dep:cc", "dep:cmake", "dep:zip"]
 # Let the build script download the sources and the traineddata that are not
 # on disk.
-download = ["reqwest", "dep:sha2"]
+download = ["dep:reqwest", "dep:sha2"]
 # Link against a system-installed Tesseract (e.g. `brew install tesseract`)
 # instead of compiling the bundled sources. `cc` compiles the wrappers that
 # catch C++ exceptions, against the headers of that Tesseract.
-use-system-tesseract = ["pkg-config", "vcpkg", "cc"]
+use-system-tesseract = ["dep:pkg-config", "dep:vcpkg", "dep:cc"]
 embed-tessdata = ["build-tesseract"]
 
 [workspace]
