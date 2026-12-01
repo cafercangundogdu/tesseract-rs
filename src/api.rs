@@ -27,6 +27,42 @@ pub struct TesseractAPI {
 unsafe impl Send for TesseractAPI {}
 unsafe impl Sync for TesseractAPI {}
 
+/// Takes the lock of the C library's table of `FILE` objects once, before
+/// Tesseract does.
+///
+/// FreeBSD's libthr sets that lock up when it is first taken, and two threads
+/// that take it for the first time at the same moment can both get it. Then
+/// `fopen()` hands the same `FILE` to both. Tesseract reads traineddata with
+/// `fopen()`, so of two threads that called `init()` at once, one could fail
+/// with `InitError` although the file was there.
+///
+/// The `FILE` is opened and closed on a thread of its own because libc leaves
+/// the lock alone until the process has started a thread.
+#[cfg(all(feature = "build-tesseract", target_os = "freebsd"))]
+fn set_up_stdio_lock() {
+    extern "C" {
+        fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+        fn fclose(file: *mut c_void) -> c_int;
+    }
+
+    fn open_and_close() {
+        unsafe {
+            let file = fopen(c"/dev/null".as_ptr(), c"r".as_ptr());
+            if !file.is_null() {
+                fclose(file);
+            }
+        }
+    }
+
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| match std::thread::Builder::new().spawn(open_and_close) {
+        Ok(thread) => {
+            let _ = thread.join();
+        }
+        Err(_) => open_and_close(),
+    });
+}
+
 #[cfg(feature = "build-tesseract")]
 impl TesseractAPI {
     /// Creates a new instance of the Tesseract API.
@@ -35,6 +71,8 @@ impl TesseractAPI {
     ///
     /// Returns a new instance of the Tesseract API.
     pub fn new() -> Self {
+        #[cfg(target_os = "freebsd")]
+        set_up_stdio_lock();
         let handle = unsafe { TessBaseAPICreate() };
         TesseractAPI {
             handle: Arc::new(Mutex::new(handle)),
