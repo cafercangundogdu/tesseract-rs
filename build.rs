@@ -2043,9 +2043,10 @@ mod build_tesseract {
         fs::create_dir_all(cache_dir).expect("Failed to create cache directory");
         fs::create_dir_all(out_path.parent().unwrap()).expect("Failed to create output directory");
 
-        // A hit skips CMake and may have no live CMakeCache.txt. Keep only
-        // the validated runtime path, or a marker when MSVC links implicitly.
-        let openmp_metadata = cache_dir.join("openmp-runtime.txt");
+        // A hit skips CMake and may have no live CMakeCache.txt. Keep the
+        // runtime CMake detected, or a marker when MSVC links implicitly.
+        // gomp-static can select a different archive at the final Rust link.
+        let openmp_metadata = cache_dir.join("cmake-detected-openmp-runtime.txt");
         let metadata = cmake_cache.and_then(|_| fs::read_to_string(&openmp_metadata).ok());
         let cached_openmp_runtime_path = metadata.as_deref().map(PathBuf::from).filter(|path| {
             path.is_absolute() && path.is_file() && library_link_name(path).is_some()
