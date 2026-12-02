@@ -542,15 +542,8 @@ mod build_tesseract {
             "-DTESSERACT_DISABLE_DEBUG_FONTS",
         ];
 
-        let openmp_runtime_hint = expected_openmp_runtime();
-        #[allow(
-            clippy::manual_map,
-            reason = "Make the two OpenMP linking cases explicit"
-        )]
-        let cmake_cache = match openmp_runtime_hint {
-            Some(_) => Some(tesseract_build_dir.join("build").join("CMakeCache.txt")),
-            None => None,
-        };
+        let cmake_cache = cfg!(feature = "openmp")
+            .then_some(tesseract_build_dir.join("build").join("CMakeCache.txt"));
         let openmp_runtime_path = build_or_use_cached(
             "tesseract",
             &tesseract_cache_dir,
@@ -659,8 +652,8 @@ mod build_tesseract {
 
         build_bundled_shim(&tesseract_install_dir, &cxx_flags);
         emit_link_directives(&leptonica_install_dir, &tesseract_install_dir);
-        if let Some(expected_openmp_runtime) = openmp_runtime_hint {
-            emit_openmp_link_directives(openmp_runtime_path.as_deref(), expected_openmp_runtime);
+        if let Some(runtime_path) = openmp_runtime_path {
+            emit_openmp_link_directives(&runtime_path);
         }
 
         println!(
@@ -1134,60 +1127,12 @@ mod build_tesseract {
         crate::build_shim(&[include_dir], cxx_flags);
     }
 
-    #[derive(Clone, Copy)]
-    enum OpenMpRuntime {
-        Llvm,
-        Gnu,
-    }
-
-    impl OpenMpRuntime {
-        fn link_name(self) -> RustcLinkName {
-            match self {
-                Self::Llvm => RustcLinkName::known("omp"),
-                Self::Gnu => RustcLinkName::known("gomp"),
-            }
-        }
-    }
-
-    struct RustcLinkName(String);
-
-    impl RustcLinkName {
-        fn known(name: &str) -> Self {
-            Self(name.to_string())
-        }
-
-        fn as_str(&self) -> &str {
-            &self.0
-        }
-    }
-
-    // Some means we emit explicit OpenMP link directives. Its runtime is
-    // the fallback if CMake does not provide a linkable library. None
-    // means we skip emitting explicit OpenMP link directives.
-    fn expected_openmp_runtime() -> Option<OpenMpRuntime> {
-        if !cfg!(feature = "openmp") {
-            return None;
-        }
-        let os = target_cfg("OS");
-        match os.as_str() {
-            "macos" | "freebsd" => Some(OpenMpRuntime::Llvm),
-            "linux" => {
-                let compiler = cc::Build::new().cpp(true).get_compiler();
-                if compiler.is_like_clang() {
-                    Some(OpenMpRuntime::Llvm)
-                } else {
-                    Some(OpenMpRuntime::Gnu)
-                }
-            }
+    fn explicit_openmp_linking() -> bool {
+        match target_cfg("OS").as_str() {
             // MSVC embeds the runtime linker directives in the archive.
-            "windows" if target_cfg("ENV") == "msvc" => None,
-            _ => {
-                println!(
-                    "cargo:warning=OpenMP is enabled, but runtime linking is unknown on {}",
-                    os
-                );
-                None
-            }
+            "windows" if target_cfg("ENV") == "msvc" => false,
+            // Rust links the Tesseract archive directly on other targets.
+            _ => true,
         }
     }
 
@@ -1223,12 +1168,50 @@ mod build_tesseract {
         );
     }
 
-    fn find_openmp_library_in_cmake_cache(cmake_cache: &Path) -> Option<PathBuf> {
-        let contents = fs::read_to_string(cmake_cache).ok()?;
-        let library_names = contents
-            .lines()
-            .find_map(|line| line.strip_prefix("OpenMP_CXX_LIB_NAMES:STRING="))?;
+    fn require_openmp_runtime(cmake_cache: &Path) -> Option<PathBuf> {
+        let contents = fs::read_to_string(cmake_cache).unwrap_or_else(|error| {
+            panic!(
+                "Cannot verify OpenMP detection in {}: {error}",
+                cmake_cache.display()
+            )
+        });
+        let cmake_value = |prefix| {
+            contents.lines().find_map(|line| {
+                line.strip_prefix(prefix)
+                    .filter(|value| *value != "NOTFOUND" && !value.ends_with("-NOTFOUND"))
+            })
+        };
+        let flags = cmake_value("OpenMP_CXX_FLAGS:STRING=");
+        let names = cmake_value("OpenMP_CXX_LIB_NAMES:STRING=");
+        // Tesseract's find_package(OpenMP) requires both enabled languages.
+        let c_found = cmake_value("OpenMP_C_FLAGS:STRING=").is_some()
+            && cmake_value("OpenMP_C_LIB_NAMES:STRING=").is_some();
+        let explicit = explicit_openmp_linking();
+        let runtime = names.and_then(|names| find_openmp_library(&contents, names));
+        if !c_found || flags.is_none() || names.is_none() || (explicit && runtime.is_none()) {
+            let compiler = cc::Build::new().cpp(true).get_compiler();
+            let hint = match target_cfg("OS").as_str() {
+                "macos" => "Install Homebrew libomp and set OpenMP_ROOT to its prefix.",
+                "linux" if compiler.is_like_clang() => "Install LLVM OpenMP development files (libomp-dev on Debian/Ubuntu).",
+                "linux" => "Install the GCC development toolchain and its libgomp runtime.",
+                "windows" => "Install a recent MSVC C++ toolset with LLVM OpenMP support and use CMake 3.30 or later.",
+                _ => "Install the OpenMP development files for the configured C++ compiler.",
+            };
+            panic!(
+                "OpenMP was requested, but CMake did not find usable C++ OpenMP support for {} (see {}). {}",
+                compiler.path().display(),
+                cmake_cache.display(),
+                hint
+            );
+        }
+        if explicit {
+            runtime
+        } else {
+            None
+        }
+    }
 
+    fn find_openmp_library(contents: &str, library_names: &str) -> Option<PathBuf> {
         library_names
             .split(';')
             // OpenMP_CXX_LIB_NAMES may also contain dependencies such as pthread.
@@ -1237,9 +1220,9 @@ mod build_tesseract {
             .find_map(|name| {
                 let key = format!("OpenMP_{name}_LIBRARY:FILEPATH=");
                 contents.lines().find_map(|line| {
-                    line.strip_prefix(&key)
-                        .filter(|value| !value.ends_with("-NOTFOUND"))
-                        .map(PathBuf::from)
+                    line.strip_prefix(&key).map(PathBuf::from).filter(|path| {
+                        path.is_absolute() && path.is_file() && library_link_name(path).is_some()
+                    })
                 })
             })
     }
@@ -1249,7 +1232,7 @@ mod build_tesseract {
     ///
     /// For example, `libiomp5.so` becomes `iomp5`. CMake may select runtimes
     /// other than the usual `omp` and `gomp`.
-    fn library_link_name(library_path: &Path) -> Option<RustcLinkName> {
+    fn library_link_name(library_path: &Path) -> Option<String> {
         let file_name = library_path.file_name()?.to_str()?;
         let name = file_name.strip_prefix("lib").unwrap_or(file_name);
         let suffix = [".so", ".dylib", ".a", ".lib"]
@@ -1257,24 +1240,20 @@ mod build_tesseract {
             .filter_map(|suffix| name.find(suffix))
             .min()
             .unwrap_or(name.len());
-        Some(RustcLinkName(name[..suffix].to_string()))
+        (suffix > 0).then(|| name[..suffix].to_string())
     }
 
-    fn emit_openmp_link_directives(
-        library_path: Option<&Path>,
-        expected_openmp_runtime: OpenMpRuntime,
-    ) {
-        // Rust links the static Tesseract archive directly, so CMake's
-        // transitive OpenMP link dependency needs to be supplied explicitly.
-        if let Some(search_dir) = library_path.and_then(Path::parent) {
-            println!("cargo:rustc-link-search=native={}", search_dir.display());
+    fn emit_openmp_link_directives(library_path: &Path) {
+        // Rust links the static Tesseract archive directly, so supply CMake's
+        // transitive OpenMP link dependency explicitly.
+        let search_dir = library_path.parent().expect("absolute runtime path");
+        let runtime = library_link_name(library_path).expect("validated OpenMP library name");
+        println!("cargo:rustc-link-search=native={}", search_dir.display());
+        if library_path.extension().is_some_and(|ext| ext == "a") {
+            println!("cargo:rustc-link-lib=static={}", runtime);
+        } else {
+            println!("cargo:rustc-link-lib={}", runtime);
         }
-        // Prefer the runtime CMake found. If its library path is unavailable
-        // or unusable, fall back to the usual LLVM or GNU runtime name.
-        let runtime = library_path
-            .and_then(library_link_name)
-            .unwrap_or_else(|| expected_openmp_runtime.link_name());
-        println!("cargo:rustc-link-lib={}", runtime.as_str());
     }
 
     /// Sources named by `var`: a directory, or a zip archive. `None` when the
@@ -1978,8 +1957,6 @@ mod build_tesseract {
     where
         F: FnOnce(),
     {
-        let explicit_openmp_linking_needed = cmake_cache.is_some();
-
         // Expected library name for caching
         let windows = target_cfg("OS") == "windows";
         let lib_name = if windows {
@@ -2024,20 +2001,19 @@ mod build_tesseract {
         fs::create_dir_all(cache_dir).expect("Failed to create cache directory");
         fs::create_dir_all(out_path.parent().unwrap()).expect("Failed to create output directory");
 
-        // A hit skips CMake and may have no live CMakeCache.txt (for example
-        // with a fresh Cargo target directory). Keep a read-only snapshot beside
-        // the archive so we can recover its OpenMP runtime name and library path.
-        // Read only the OpenMP entries. The source/build paths and compiler and
-        // generator settings describe the original build tree; restoring this
-        // file as a live CMake cache could configure the wrong tree or fail.
-        let cmake_cache_snapshot = cache_dir.join("tesseract-cmake-cache.txt");
-        let cached_openmp_runtime_path = if explicit_openmp_linking_needed {
-            find_openmp_library_in_cmake_cache(&cmake_cache_snapshot).filter(|path| path.is_file())
-        } else {
-            None
-        };
-        let openmp_cache_ok =
-            !explicit_openmp_linking_needed || cached_openmp_runtime_path.is_some();
+        // A hit skips CMake and may have no live CMakeCache.txt. Keep only
+        // the validated runtime path, or a marker when MSVC links implicitly.
+        let openmp_metadata = cache_dir.join("openmp-runtime.txt");
+        let metadata = cmake_cache.and_then(|_| fs::read_to_string(&openmp_metadata).ok());
+        let cached_openmp_runtime_path = metadata.as_deref().map(PathBuf::from).filter(|path| {
+            path.is_absolute() && path.is_file() && library_link_name(path).is_some()
+        });
+        let openmp_cache_ok = cmake_cache.is_none()
+            || if explicit_openmp_linking() {
+                cached_openmp_runtime_path.is_some()
+            } else {
+                metadata.as_deref() == Some("detected")
+            };
         let restored = openmp_cache_ok
             && cached_path.exists()
             && match fs::copy(&cached_path, &out_path) {
@@ -2062,6 +2038,7 @@ mod build_tesseract {
         if !restored {
             println!("Building {} library", name);
             build_fn();
+            let openmp_runtime_path = cmake_cache.and_then(require_openmp_runtime);
 
             // Look for the library with various possible names
             let mut found_lib_path = None;
@@ -2089,30 +2066,19 @@ mod build_tesseract {
                         );
                     }
                 }
-                let openmp_runtime_path = cmake_cache
-                    .and_then(find_openmp_library_in_cmake_cache)
-                    .filter(|path| path.is_file());
                 let save_cache = || -> std::io::Result<()> {
-                    let Some(cmake_cache) = cmake_cache else {
-                        // Explicit OpenMP linking is unnecessary. Cache the
-                        // archive and skip the runtime snapshot handling.
+                    if cmake_cache.is_none() {
                         return fs::copy(&lib_path, &cached_path).map(|_| ());
-                    };
-                    // Invalidate any previous archive even if this build
-                    // falls back and cannot supply a replacement.
+                    }
+                    // Publish the archive last so a partial write cannot become a hit.
                     match fs::remove_file(&cached_path) {
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                         _ => {}
                     }
-                    // For safety, skip caching builds that rely on a
-                    // fallback OpenMP runtime. A cache hit should use the
-                    // runtime that CMake selected.
-                    if openmp_runtime_path.is_none() {
-                        return Ok(());
-                    }
-                    // Publish the new archive only after both copies
-                    // succeed so an interrupted write cannot become a hit.
-                    fs::copy(cmake_cache, &cmake_cache_snapshot)?;
+                    let metadata = openmp_runtime_path
+                        .as_deref()
+                        .map_or_else(|| "detected".into(), Path::to_string_lossy);
+                    fs::write(&openmp_metadata, metadata.as_bytes())?;
                     let pending_archive =
                         cached_path.with_extension(format!("{}.part", std::process::id()));
                     fs::copy(&lib_path, &pending_archive)?;
