@@ -62,6 +62,8 @@ bundled = ["dep:cc", "dep:cmake", "dep:zip"]
 # Let the build script download the sources and the traineddata that are not
 # on disk.
 download = ["dep:reqwest", "dep:sha2"]
+# Enable OpenMP support when compiling the bundled Tesseract sources.
+openmp = ["bundled"]
 # Link against a system-installed Tesseract (e.g. `brew install tesseract`)
 # instead of compiling the bundled sources. `cc` compiles the wrappers that
 # catch C++ exceptions, against the headers of that Tesseract.
