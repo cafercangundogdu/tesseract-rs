@@ -1171,7 +1171,7 @@ mod build_tesseract {
         );
     }
 
-    fn require_openmp_runtime(cmake_cache: &Path) -> Option<PathBuf> {
+    fn require_openmp_runtime_in_cmake_cache(cmake_cache: &Path) -> Option<PathBuf> {
         let contents = fs::read_to_string(cmake_cache).unwrap_or_else(|error| {
             panic!(
                 "Cannot verify OpenMP detection in {}: {error}",
@@ -1214,6 +1214,7 @@ mod build_tesseract {
         }
     }
 
+    //helps require_openmp_runtime_in_cmake_cache() parse CMakeCache.txt
     fn find_openmp_library(contents: &str, library_names: &str) -> Option<PathBuf> {
         library_names
             .split(';')
@@ -2041,7 +2042,7 @@ mod build_tesseract {
         if !restored {
             println!("Building {} library", name);
             build_fn();
-            let openmp_runtime_path = cmake_cache.and_then(require_openmp_runtime);
+            let openmp_runtime_path = cmake_cache.and_then(require_openmp_runtime_in_cmake_cache);
 
             // Look for the library with various possible names
             let mut found_lib_path = None;
@@ -2078,6 +2079,8 @@ mod build_tesseract {
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                         _ => {}
                     }
+                    // save detected OpenMP runtime path in cache
+                    // or "detected" when OpenMP runtime is linked implicitly
                     let metadata = openmp_runtime_path
                         .as_deref()
                         .map_or_else(|| "detected".into(), Path::to_string_lossy);

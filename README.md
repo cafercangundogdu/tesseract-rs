@@ -57,9 +57,10 @@ One of `bundled` and `use-system-tesseract` has to be enabled. When both are ena
 ### OpenMP for bundled Tesseract
 
 Enable the `openmp` Cargo feature to use parallel OCR in the bundled build.
-In our benchmark, OpenMP reduced recognition wall-clock time by about 30 to 40%
-while using more CPU. The gain depends on the workload. The build fails if
-CMake cannot detect OpenMP for the chosen compiler.
+The positive is reduced recognition wall-clock time by about 30 to 40%.
+The negatives are increased CPU usage and needing to link the OpenMP runtime.
+
+#### OpenMP runtime linking during development
 
 Install the OpenMP development files for the compiler that builds the bundled
 Tesseract. GCC uses `libgomp`, and Clang typically uses LLVM's `libomp`.
@@ -74,9 +75,6 @@ Tesseract. GCC uses `libgomp`, and Clang typically uses LLVM's `libomp`.
 | macOS (Apple Clang) | `brew install libomp` | |
 | FreeBSD (base Clang) | Included in the base system on amd64, arm64, and other supported architectures | |
 
-On Linux, use `CC=clang CXX=clang++` to select Clang. To use libc++ with
-Clang, see [Compiler and C++ runtime](#compiler-and-c-runtime).
-
 On Ubuntu 24.04, `libomp-dev` pulls in the headers and linker library from
 `libomp-18-dev` and the runtime from `libomp5-18`. For GCC, `libgcc-13-dev`
 provides `libgomp.so` for linking, and `libgomp1` provides the shared runtime.
@@ -84,31 +82,46 @@ provides `libgomp.so` for linking, and `libgomp1` provides the shared runtime.
 Homebrew's `libomp` is keg-only. If CMake has trouble finding it, set
 `OpenMP_ROOT="$(brew --prefix libomp)"` when running Cargo.
 
-See the [OpenMP package research](docs/openmp-package-research.md) for sources
-and release-specific details.
+To troubleshoot OpenMP detection, check `OpenMP_CXX_FLAGS` and the resolved
+`OpenMP_<name>_LIBRARY` entry in Tesseract's `CMakeCache.txt`.
+
+#### OpenMP runtime deployment
+
+Because the OpenMP runtime is linked dynamically, you will need to make sure it is available on user systems.
 
 For a typical dynamically linked build, the destination machine must be able
 to load the OpenMP shared library even though Tesseract itself is linked
-statically. For Windows MSVC with LLVM OpenMP, place the matching
+statically.
+
+For Windows MSVC, where Tesseract chooses with LLVM OpenMP runtime, place the matching
 `libomp140.<arch>.dll` beside the executable (`libomp140.x86_64.dll` for x64
-or `libomp140.aarch64.dll` for ARM64) and install the matching
-[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
-Visual Studio supplies its own OpenMP DLL for local development. For
-redistribution, use an [upstream LLVM OpenMP build](https://openmp.llvm.org/Building.html)
-with the compatible filename and ABI, include its license, and test the
-exact packaged binary.
-Microsoft documents its Visual Studio LLVM OpenMP DLL as non-redistributable.
-[MSVC OpenMP options](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support).
+or `libomp140.aarch64.dll` for ARM64).
+
+Be advised that the libomp included with MSVC is non-redistributable [MSVC OpenMP options](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support). You will need to build your own from
+[upstream LLVM](https://openmp.llvm.org/Building.html), or scavenge a prebuilt one from open source projects you trust, possibly Gufo: [Building Gufo](https://github.com/gufo-org/gufo/blob/main/BUILD-WINDOWS.md)
+
+`libomp` for Windows does in turn depend on the Microsoft Visual C++ runtime. The recommended way to provide it to users is to install the
+[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) on their system. You may need
+to provide an installer that checks if it needs to be installed and does so if necessary.
+Visual Studio will provide both `libomp` and the Microsoft Visual C++ runtime for local development.
 
 On Linux and macOS, declare the matching shared runtime as a package dependency
-or tell users which runtime package to install. If shipping a redistributable
-shared library with a standalone executable, configure the loader search path
-to find it and test the bundle on a clean machine. Inspect the final executable
+or tell users which runtime package to install. Inspect the final executable
 with `ldd` on Linux or `otool -L` on macOS to see its shared dependencies.
 
-Windows x64 OCR has been tested in Windows Sandbox with an app-local upstream
-LLVM DLL and the installed VC++ Redistributable. This does not establish ARM64
-or macOS deployment compatibility.
+| System | LLVM OpenMP runtime | GNU OpenMP runtime |
+| --- | --- | --- |
+| Debian 13 | `libomp5-19` | `libgomp1` |
+| Ubuntu 24.04 (including WSL) | `libomp5-18` | `libgomp1` |
+| Fedora | `libomp` | `libgomp` |
+| openSUSE Tumbleweed | Included in the matching `libomp<N>-devel` package (for example, `libomp23-devel`) | `libgomp1` |
+| Arch Linux | `openmp` | `libgomp` |
+| Alpine Linux | `openmp` | `libgomp` |
+| macOS (Apple Clang) | Homebrew `libomp` | |
+| FreeBSD (base Clang) | Included in the base system on supported architectures | |
+
+For versioned packages, install the runtime that provides the library required
+by your executable. The Debian and Ubuntu rows show the defaults for those releases.
 
 ## Using a system-installed Tesseract
 

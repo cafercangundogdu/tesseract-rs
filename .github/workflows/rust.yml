@@ -152,6 +152,23 @@ jobs:
       shell: pwsh
       run: .github/scripts/check-msvc-runtime.ps1 -Expect dynamic
 
+    - name: Test OpenMP recognition and runtime linkage (Windows x64)
+      if: matrix.os == 'windows-latest'
+      shell: pwsh
+      run: |
+        cargo build --locked -p tesseract-rs-cli --features openmp
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $imports = dumpbin /nologo /dependents target/debug/tesseract-rs.exe
+        $imports | Write-Host
+        if ($LASTEXITCODE -ne 0 -or -not ($imports -match '^\s*libomp140\.x86_64\.dll\s*$')) {
+          throw 'Expected an import of libomp140.x86_64.dll.'
+        }
+        $runtime = Get-ChildItem -LiteralPath (Join-Path $env:VCToolsRedistDir 'debug_nonredist\x64') `
+          -Recurse -File -Filter libomp140.x86_64.dll | Select-Object -First 1
+        if (-not $runtime) { throw 'The MSVC toolset did not provide libomp140.x86_64.dll.' }
+        $env:PATH = "$($runtime.DirectoryName);$env:PATH"
+        cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+
     - name: Test OpenMP recognition and runtime linkage
       if: matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest'
       shell: bash
@@ -531,6 +548,21 @@ jobs:
       run: |
         cargo build --target aarch64-pc-windows-msvc --verbose
         cargo build --target aarch64-pc-windows-msvc -p tesseract-rs-cli --verbose
+
+    - name: Cross-build the CLI with OpenMP
+      run: cargo build --locked --target aarch64-pc-windows-msvc -p tesseract-rs-cli --features openmp
+
+    - name: Set up dumpbin
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Check OpenMP linkage (Windows ARM64)
+      shell: pwsh
+      run: |
+        $imports = dumpbin /nologo /dependents target/aarch64-pc-windows-msvc/debug/tesseract-rs.exe
+        $imports | Write-Host
+        if ($LASTEXITCODE -ne 0 -or -not ($imports -match '^\s*libomp140\.aarch64\.dll\s*$')) {
+          throw 'Expected an import of libomp140.aarch64.dll.'
+        }
 
   # use-system-tesseract on MSVC, with Tesseract from the vcpkg of the runner
   # image. The build script picks the triplet from the C runtime: static-md by
