@@ -47,11 +47,68 @@ Any language from the top level of [tessdata_best](https://github.com/tesseract-
 | --- | --- |
 | `build-tesseract` (default) | `bundled` and `download` together |
 | `bundled` | Compiles the bundled Leptonica and Tesseract sources. Without `download` the sources and the traineddata have to be on disk (see [Building without network access](#building-without-network-access)) |
+| `openmp` | Enables OpenMP for the bundled build. Enables `bundled` |
 | `download` | Lets the build download the sources and the traineddata that are not on disk |
 | `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets. Needs a C++ compiler for the [wrappers that catch exceptions](#c-exceptions) |
 | `embed-tessdata` | Embeds traineddata in the binary. Enables `build-tesseract` |
 
 One of `bundled` and `use-system-tesseract` has to be enabled. When both are enabled, `use-system-tesseract` is used. `embed-tessdata` enables `bundled` and `download` in either case.
+
+### OpenMP for bundled Tesseract
+
+Enable the `openmp` Cargo feature to use parallel OCR in the bundled build.
+In our benchmark, OpenMP reduced recognition wall-clock time by about 30 to 40%
+while using more CPU. The gain depends on the workload. The build fails if
+CMake cannot detect OpenMP for the chosen compiler.
+
+Install the OpenMP development files for the compiler that builds the bundled
+Tesseract. GCC uses `libgomp`, and Clang typically uses LLVM's `libomp`.
+
+| System | LLVM OpenMP for Clang | GNU OpenMP for GCC |
+| --- | --- | --- |
+| Debian / Ubuntu (including WSL) | `libomp-dev` | Included with `build-essential` |
+| Fedora | `libomp-devel` | Included with `gcc-c++` via `gcc` |
+| openSUSE Tumbleweed | `libomp-devel` | Included with the GCC toolchain via `libgomp1` |
+| Arch Linux | `openmp` | Install `libgomp` alongside `base-devel` |
+| Alpine Linux | `openmp-dev` | Included with `build-base` via `gcc` |
+| macOS (Apple Clang) | `brew install libomp` | |
+| FreeBSD (base Clang) | Included in the base system on amd64, arm64, and other supported architectures | |
+
+On Linux, use `CC=clang CXX=clang++` to select Clang. To use libc++ with
+Clang, see [Compiler and C++ runtime](#compiler-and-c-runtime).
+
+On Ubuntu 24.04, `libomp-dev` pulls in the headers and linker library from
+`libomp-18-dev` and the runtime from `libomp5-18`. For GCC, `libgcc-13-dev`
+provides `libgomp.so` for linking, and `libgomp1` provides the shared runtime.
+
+Homebrew's `libomp` is keg-only. If CMake has trouble finding it, set
+`OpenMP_ROOT="$(brew --prefix libomp)"` when running Cargo.
+
+See the [OpenMP package research](docs/openmp-package-research.md) for sources
+and release-specific details.
+
+For a typical dynamically linked build, the destination machine must be able
+to load the OpenMP shared library even though Tesseract itself is linked
+statically. For Windows MSVC with LLVM OpenMP, place the matching
+`libomp140.<arch>.dll` beside the executable (`libomp140.x86_64.dll` for x64
+or `libomp140.aarch64.dll` for ARM64) and install the matching
+[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+Visual Studio supplies its own OpenMP DLL for local development. For
+redistribution, use an [upstream LLVM OpenMP build](https://openmp.llvm.org/Building.html)
+with the compatible filename and ABI, include its license, and test the
+exact packaged binary.
+Microsoft documents its Visual Studio LLVM OpenMP DLL as non-redistributable.
+[MSVC OpenMP options](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support).
+
+On Linux and macOS, declare the matching shared runtime as a package dependency
+or tell users which runtime package to install. If shipping a redistributable
+shared library with a standalone executable, configure the loader search path
+to find it and test the bundle on a clean machine. Inspect the final executable
+with `ldd` on Linux or `otool -L` on macOS to see its shared dependencies.
+
+Windows x64 OCR has been tested in Windows Sandbox with an app-local upstream
+LLVM DLL and the installed VC++ Redistributable. This does not establish ARM64
+or macOS deployment compatibility.
 
 ## Using a system-installed Tesseract
 

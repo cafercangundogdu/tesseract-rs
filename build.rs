@@ -617,7 +617,10 @@ mod build_tesseract {
                 if cfg!(feature = "openmp")
                     && env::var("TARGET").as_deref() == Ok("aarch64-pc-windows-msvc")
                 {
-                    // Tesseract requires this flag for the OpenMP SIMD pragma.
+                    // Upstream Tesseract adds this SIMD flag only on x86/x64.
+                    // On ARM64, /openmp:llvm alone triggers MSVC C7660 on the
+                    // omp simd pragma in dotproduct.cpp. Remove this once the
+                    // minimum supported Tesseract version fixes its ARM64 flags.
                     tesseract_config.define("DOTPRODUCT_FLAGS", "-openmp:experimental");
                 }
 
