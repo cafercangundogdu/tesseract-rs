@@ -48,6 +48,7 @@ Any language from the top level of [tessdata_best](https://github.com/tesseract-
 | `build-tesseract` (default) | `bundled` and `download` together |
 | `bundled` | Compiles the bundled Leptonica and Tesseract sources. Without `download` the sources and the traineddata have to be on disk (see [Building without network access](#building-without-network-access)) |
 | `openmp` | Enables OpenMP for the bundled build. Enables `bundled` |
+| `gomp-static` | Enables `openmp` and statically links GCC's OpenMP runtime on Linux |
 | `download` | Lets the build download the sources and the traineddata that are not on disk |
 | `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets. Needs a C++ compiler for the [wrappers that catch exceptions](#c-exceptions) |
 | `embed-tessdata` | Embeds traineddata in the binary. Enables `build-tesseract` |
@@ -57,8 +58,9 @@ One of `bundled` and `use-system-tesseract` has to be enabled. When both are ena
 ### OpenMP for bundled Tesseract
 
 Enable the `openmp` Cargo feature to use parallel OCR in the bundled build.
-The positive is reduced recognition wall-clock time by about 30 to 40%.
-The negatives are increased CPU usage and needing to link the OpenMP runtime.
+In our benchmark, OpenMP reduced recognition wall-clock time by about 30 to
+40% while using more CPU. The gain depends on the workload. The build fails
+if CMake cannot detect OpenMP for the chosen compiler.
 
 #### OpenMP runtime linking during development
 
@@ -85,15 +87,17 @@ Homebrew's `libomp` is keg-only. If CMake has trouble finding it, set
 To troubleshoot OpenMP detection, check `OpenMP_CXX_FLAGS` and the resolved
 `OpenMP_<name>_LIBRARY` entry in Tesseract's `CMakeCache.txt`.
 
+On Linux with GCC, enable `gomp-static` to link `libgomp.a` from the GCC
+development toolchain. This enables OpenMP and gives the executable no shared
+`libgomp` dependency. For example, build the CLI with
+`CC=gcc CXX=g++ cargo build --release -p tesseract-rs-cli --features gomp-static`.
+
 #### OpenMP runtime deployment
 
-Because the OpenMP runtime is linked dynamically, you will need to make sure it is available on user systems.
+If the executable links OpenMP dynamically, the destination machine must
+be able to load the shared runtime.
 
-For a typical dynamically linked build, the destination machine must be able
-to load the OpenMP shared library even though Tesseract itself is linked
-statically.
-
-For Windows MSVC, where Tesseract chooses with LLVM OpenMP runtime, place the matching
+For Windows MSVC, Tesseract uses LLVM OpenMP. Place the matching
 `libomp140.<arch>.dll` beside the executable (`libomp140.x86_64.dll` for x64
 or `libomp140.aarch64.dll` for ARM64).
 

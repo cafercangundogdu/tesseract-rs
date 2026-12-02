@@ -191,6 +191,22 @@ jobs:
           ldd target/debug/tesseract-rs | tee "$RUNNER_TEMP/openmp-libs.txt"
           grep -F 'libgomp.so' "$RUNNER_TEMP/openmp-libs.txt"
         fi
+
+    - name: Test static GNU OpenMP recognition and runtime linkage
+      if: matrix.os == 'ubuntu-latest'
+      shell: bash
+      env:
+        CC: gcc
+        CXX: g++
+      run: |
+        cargo test --locked --features gomp-static --test integration_test test_digit_recognition -- --exact
+        cargo build --locked -p tesseract-rs-cli --features gomp-static
+        readelf -d target/debug/tesseract-rs > "$RUNNER_TEMP/gomp-static-libs.txt"
+        if grep -F 'libgomp.so' "$RUNNER_TEMP/gomp-static-libs.txt"; then
+          echo 'The CLI still depends on shared libgomp.'
+          exit 1
+        fi
+        nm --defined-only target/debug/tesseract-rs | grep -w GOMP_parallel
     
   # MSVC with the static C runtime (`-C target-feature=+crt-static`).
   # Unlike the Windows build above, this job does not load the MSVC developer
@@ -311,6 +327,13 @@ jobs:
           freebsd-version
           rustc --version
           cargo test --verbose
+
+          # The FreeBSD base system provides Clang and libomp on amd64.
+          export CC=/usr/bin/clang CXX=/usr/bin/clang++
+          cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+          cargo build --locked -p tesseract-rs-cli --features openmp
+          openmp_libs=$(ldd target/debug/tesseract-rs)
+          printf '%s\n' "$openmp_libs" | grep -E 'libomp\.so(\.[0-9]+)*[[:space:]]+=>[[:space:]]+/'
 
   # clang with libc++ on Linux, chosen through the environment.
   clang-libcxx:

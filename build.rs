@@ -410,6 +410,7 @@ mod build_tesseract {
     }
 
     pub fn build() {
+        let static_gomp = cfg!(feature = "gomp-static").then(find_static_gomp);
         let custom_out_dir = get_custom_out_dir();
 
         println!("cargo:warning=custom_out_dir: {:?}", custom_out_dir);
@@ -656,7 +657,19 @@ mod build_tesseract {
         build_bundled_shim(&tesseract_install_dir, &cxx_flags);
         emit_link_directives(&leptonica_install_dir, &tesseract_install_dir);
         if let Some(runtime_path) = openmp_runtime_path {
-            emit_openmp_link_directives(&runtime_path);
+            let link_path = if let Some(archive) = &static_gomp {
+                assert!(
+                    library_link_name(&runtime_path).as_deref() == Some("gomp"),
+                    "gomp-static requires GNU OpenMP, but Tesseract selected {}. If you changed compilers, rebuild with CARGO_CLEAN=1.",
+                    runtime_path.display()
+                );
+                // Tesseract's OpenMP objects are the same for either link mode.
+                // Only replace the runtime at the final Rust link.
+                archive
+            } else {
+                &runtime_path
+            };
+            emit_openmp_link_directives(link_path);
         }
 
         println!(
@@ -1245,6 +1258,31 @@ mod build_tesseract {
             .min()
             .unwrap_or(name.len());
         (suffix > 0).then(|| name[..suffix].to_string())
+    }
+
+    fn find_static_gomp() -> PathBuf {
+        assert!(
+            target_cfg("OS") == "linux",
+            "gomp-static requires a Linux target"
+        );
+        let compiler = cc::Build::new().cpp(true).get_compiler();
+        assert!(
+            compiler.is_like_gnu(),
+            "gomp-static requires GCC for bundled Tesseract (set CC=gcc and CXX=g++ for a native Linux build)"
+        );
+        let output = compiler
+            .to_command()
+            .arg("-print-file-name=libgomp.a")
+            .output()
+            .expect("Failed to query the GCC toolchain for libgomp.a");
+        let archive = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        assert!(
+            output.status.success() && archive.is_absolute() && archive.is_file(),
+            "gomp-static could not find libgomp.a using {}. Install the GCC development files that provide the archive.",
+            compiler.path().display()
+        );
+        println!("cargo:rerun-if-changed={}", archive.display());
+        archive
     }
 
     fn emit_openmp_link_directives(library_path: &Path) {
