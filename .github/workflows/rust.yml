@@ -151,6 +151,29 @@ jobs:
       if: matrix.os == 'windows-latest'
       shell: pwsh
       run: .github/scripts/check-msvc-runtime.ps1 -Expect dynamic
+
+    - name: Test OpenMP recognition and runtime linkage
+      if: matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest'
+      shell: bash
+      env:
+        RUSTC_WRAPPER: ""
+      run: |
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          brew install libomp
+          export OpenMP_ROOT="$(brew --prefix libomp)"
+          export DYLD_FALLBACK_LIBRARY_PATH="$OpenMP_ROOT/lib"
+        else
+          export CC=gcc CXX=g++
+        fi
+        cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+        cargo build --locked -p tesseract-rs-cli --features openmp
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          otool -L target/debug/tesseract-rs | tee "$RUNNER_TEMP/openmp-libs.txt"
+          grep -F 'libomp.dylib' "$RUNNER_TEMP/openmp-libs.txt"
+        else
+          ldd target/debug/tesseract-rs | tee "$RUNNER_TEMP/openmp-libs.txt"
+          grep -F 'libgomp.so' "$RUNNER_TEMP/openmp-libs.txt"
+        fi
     
   # MSVC with the static C runtime (`-C target-feature=+crt-static`).
   # Unlike the Windows build above, this job does not load the MSVC developer
@@ -290,7 +313,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake clang libc++-dev libc++abi-dev
+        sudo apt-get install -y cmake clang libc++-dev libc++abi-dev libomp-dev
 
     - name: Run tests
       run: cargo test --verbose
@@ -305,6 +328,24 @@ jobs:
         if grep -F 'libstdc++' "$RUNNER_TEMP/ldd.txt"; then
           exit 1
         fi
+
+    - name: Test Clang OpenMP recognition after a native cache restore
+      shell: bash
+      run: |
+        cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+        # Drop the live CMake tree while retaining the shared native archive.
+        cargo clean -p tesseract-rs
+        log="$RUNNER_TEMP/openmp-cache-hit.log"
+        if ! cargo test --locked --features openmp --test integration_test -vv test_digit_recognition -- --exact >"$log" 2>&1 ||
+           ! grep -F 'Using cached tesseract library' "$log"; then
+          tail -n 100 "$log"
+          exit 1
+        fi
+        test -z "$(find target/debug/build -path '*/out/tesseract/build/CMakeCache.txt' -print -quit)"
+        binary=$(find target/debug -type f -executable -name 'integration_test-*' ! -name '*.*' -print -quit)
+        test -n "$binary"
+        ldd "$binary" | tee "$RUNNER_TEMP/openmp-libs.txt"
+        grep -F 'libomp.so' "$RUNNER_TEMP/openmp-libs.txt"
 
   # Another architecture: the target has to reach the C and C++ builds.
   cross-aarch64:
