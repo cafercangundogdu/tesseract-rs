@@ -47,9 +47,9 @@ Any language from the top level of [tessdata_best](https://github.com/tesseract-
 | --- | --- |
 | `build-tesseract` (default) | `bundled` and `download` together |
 | `bundled` | Compiles the bundled Leptonica and Tesseract sources. Without `download` the sources and the traineddata have to be on disk (see [Building without network access](#building-without-network-access)) |
-| `openmp` | Enables OpenMP for the bundled build. Enables `bundled` |
-| `gomp-static` | Enables `openmp` and statically links GCC's OpenMP runtime on Linux |
 | `download` | Lets the build download the sources and the traineddata that are not on disk |
+| `openmp` | Compiles the bundled Tesseract with OpenMP (see [OpenMP for bundled Tesseract](#openmp-for-bundled-tesseract)). Enables `bundled` |
+| `gomp-static` | `openmp` with GCC's runtime linked statically. Linux with GCC only |
 | `use-system-tesseract` | Links a system-installed Tesseract instead of compiling the bundled sources. It is found through pkg-config, and through vcpkg on MSVC targets. Needs a C++ compiler for the [wrappers that catch exceptions](#c-exceptions) |
 | `embed-tessdata` | Embeds traineddata in the binary. Enables `build-tesseract` |
 
@@ -57,75 +57,59 @@ One of `bundled` and `use-system-tesseract` has to be enabled. When both are ena
 
 ### OpenMP for bundled Tesseract
 
-Enable the `openmp` Cargo feature to use parallel OCR in the bundled build.
-In our benchmark, OpenMP reduced recognition wall-clock time by about 30 to
-40% while using more CPU. The gain depends on the workload. The build fails
-if CMake cannot detect OpenMP for the chosen compiler.
+The `openmp` feature compiles the bundled Tesseract with OpenMP, so that
+recognition runs on several threads. That costs more CPU time, and whether the
+result comes sooner depends on the machine. The contributor of the feature
+measured 30 to 40% less wall-clock time. On an Apple M2 it is the other way
+round: a 2480x3508 page takes 1.6 s without `openmp` and 2.6 s with it, with
+2.7 times the CPU time. Measure with your own input before you enable it.
 
-#### OpenMP runtime linking during development
+`OMP_THREAD_LIMIT=1` in the environment of the program keeps a build with
+`openmp` on one thread. In the measurement above that took the time of a build
+without it. With `use-system-tesseract` the feature has no effect.
 
-Install the OpenMP development files for the compiler that builds the bundled
-Tesseract. GCC uses `libgomp`, and Clang typically uses LLVM's `libomp`.
+#### What the build needs
 
-| System | LLVM OpenMP for Clang | GNU OpenMP for GCC |
-| --- | --- | --- |
-| Debian / Ubuntu (including WSL) | `libomp-dev` | Included with `build-essential` |
-| Fedora | `libomp-devel` | Included with `gcc-c++` via `gcc` |
-| openSUSE Tumbleweed | `libomp-devel` | Included with the GCC toolchain via `libgomp1` |
-| Arch Linux | `openmp` | Install `libgomp` alongside `base-devel` |
-| Alpine Linux | `openmp-dev` | Included with `build-base` via `gcc` |
-| macOS (Apple Clang) | `brew install libomp` | |
-| FreeBSD (base Clang) | Included in the base system on amd64, arm64, and other supported architectures | |
+The build needs the OpenMP of the compiler that compiles Tesseract, and it
+stops with a message when CMake does not find one.
 
-On Ubuntu 24.04, `libomp-dev` pulls in the headers and linker library from
-`libomp-18-dev` and the runtime from `libomp5-18`. For GCC, `libgcc-13-dev`
-provides `libgomp.so` for linking, and `libgomp1` provides the shared runtime.
+| Compiler | Needs |
+| --- | --- |
+| GCC on Linux | Nothing more, libgomp comes with GCC |
+| clang on Linux | LLVM's OpenMP: `libomp-dev` on Debian and Ubuntu, `libomp-devel` on Fedora |
+| Apple clang | `brew install libomp`, and `OpenMP_ROOT="$(brew --prefix libomp)"` in the environment of Cargo. The formula is keg-only, and CMake does not find it without the variable |
+| clang on FreeBSD | Nothing more, libomp is part of the base system (tested on amd64) |
+| MSVC | Visual Studio 2019 16.10 or later and CMake 3.30 or later. Tesseract uses LLVM's OpenMP runtime with MSVC (`/openmp:llvm`) |
 
-Homebrew's `libomp` is keg-only. If CMake has trouble finding it, set
-`OpenMP_ROOT="$(brew --prefix libomp)"` when running Cargo.
+When CMake finds nothing, `OpenMP_CXX_FLAGS` and `OpenMP_<name>_LIBRARY` in
+Tesseract's `CMakeCache.txt` show how far it got. The message of the build
+names the file.
 
-To troubleshoot OpenMP detection, check `OpenMP_CXX_FLAGS` and the resolved
-`OpenMP_<name>_LIBRARY` entry in Tesseract's `CMakeCache.txt`.
+`gomp-static` enables `openmp` and links `libgomp.a` instead of the shared
+library, so that the program does not depend on libgomp at run time. It needs a
+Linux target and GCC (`CC=gcc CXX=g++` where another compiler is the default),
+and the build stops otherwise.
 
-On Linux with GCC, enable `gomp-static` to link `libgomp.a` from the GCC
-development toolchain. This enables OpenMP and gives the executable no shared
-`libgomp` dependency. For example, build the CLI with
-`CC=gcc CXX=g++ cargo build --release -p tesseract-rs-cli --features gomp-static`.
+#### What the program needs at run time
 
-#### OpenMP runtime deployment
+Without `gomp-static` the OpenMP runtime is a shared library, and it has to be
+present where the program runs. `ldd` on Linux and FreeBSD, `otool -L` on macOS
+and `dumpbin /dependents` on Windows show which one the program asks for.
 
-If the executable links OpenMP dynamically, the destination machine must
-be able to load the shared runtime.
+| Built with | Needs at run time |
+| --- | --- |
+| GCC on Linux | libgomp: `libgomp1` on Debian and Ubuntu, `libgomp` on Fedora |
+| clang on Linux | LLVM's libomp: `libomp5-18` on Ubuntu 24.04, `libomp` on Fedora |
+| Apple clang | Homebrew's libomp. The program refers to it by its full path, `/opt/homebrew/opt/libomp/lib/libomp.dylib` on Apple silicon |
+| clang on FreeBSD | Nothing more |
+| MSVC | `libomp140.x86_64.dll` or `libomp140.aarch64.dll` next to the executable, and the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist), which the DLL depends on |
 
-For Windows MSVC, Tesseract uses LLVM OpenMP. Place the matching
-`libomp140.<arch>.dll` beside the executable (`libomp140.x86_64.dll` for x64
-or `libomp140.aarch64.dll` for ARM64).
-
-Be advised that the libomp included with MSVC is non-redistributable [MSVC OpenMP options](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support). You will need to build your own from
-[upstream LLVM](https://openmp.llvm.org/Building.html), or scavenge a prebuilt one from open source projects you trust, possibly Gufo: [Building Gufo](https://github.com/gufo-org/gufo/blob/main/BUILD-WINDOWS.md)
-
-`libomp` for Windows does in turn depend on the Microsoft Visual C++ runtime. The recommended way to provide it to users is to install the
-[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) on their system. You may need
-to provide an installer that checks if it needs to be installed and does so if necessary.
-Visual Studio will provide both `libomp` and the Microsoft Visual C++ runtime for local development.
-
-On Linux and macOS, declare the matching shared runtime as a package dependency
-or tell users which runtime package to install. Inspect the final executable
-with `ldd` on Linux or `otool -L` on macOS to see its shared dependencies.
-
-| System | LLVM OpenMP runtime | GNU OpenMP runtime |
-| --- | --- | --- |
-| Debian 13 | `libomp5-19` | `libgomp1` |
-| Ubuntu 24.04 (including WSL) | `libomp5-18` | `libgomp1` |
-| Fedora | `libomp` | `libgomp` |
-| openSUSE Tumbleweed | Included in the matching `libomp<N>-devel` package (for example, `libomp23-devel`) | `libgomp1` |
-| Arch Linux | `openmp` | `libgomp` |
-| Alpine Linux | `openmp` | `libgomp` |
-| macOS (Apple Clang) | Homebrew `libomp` | |
-| FreeBSD (base Clang) | Included in the base system on supported architectures | |
-
-For versioned packages, install the runtime that provides the library required
-by your executable. The Debian and Ubuntu rows show the defaults for those releases.
+Visual Studio has the two DLLs in the `debug_nonredist` directory of the
+toolset, which is enough to run the program on the machine that built it.
+Microsoft [does not allow redistributing them](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support).
+A program that is passed on needs its own build of
+[LLVM's OpenMP runtime](https://openmp.llvm.org/Building.html) under the same
+file name. That has not been tried here.
 
 ## Using a system-installed Tesseract
 
@@ -778,12 +762,12 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Contributors
 
-- [Cafer Can Gündoğdu](https://github.com/cafercangundogdu) — author and maintainer
-- [Michael Stowe](https://github.com/mwstowe) — FreeBSD support and embedded tessdata
-- [Yage](https://github.com/YageGeng) — deflate-only `zip` configuration
-- [York Xiang](https://github.com/bombless) — Windows `$HOME` handling
-- [Waquo](https://github.com/Waquo) — Windows build fixes, and building the bundled sources without patching them
-- [Phil-Fan](https://github.com/Phil-Fan) — reuse of an installed library when the cache copy is blocked
+- [Cafer Can Gündoğdu](https://github.com/cafercangundogdu): author and maintainer
+- [Michael Stowe](https://github.com/mwstowe): FreeBSD support and embedded tessdata
+- [Yage](https://github.com/YageGeng): deflate-only `zip` configuration
+- [York Xiang](https://github.com/bombless): Windows `$HOME` handling
+- [Waquo](https://github.com/Waquo): Windows build fixes, building the bundled sources without patching them, and the `openmp` and `gomp-static` features
+- [Phil-Fan](https://github.com/Phil-Fan): reuse of an installed library when the cache copy is blocked
 
 ## Contributing
 
