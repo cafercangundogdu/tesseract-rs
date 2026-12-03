@@ -32,6 +32,9 @@ brew install tesseract
 cargo install tesseract-rs-cli --no-default-features --features use-system-tesseract
 ```
 
+To enable OpenMP with the bundled build, pass `--features openmp`. See the
+[OpenMP prerequisites and deployment notes](../README.md#openmp-for-bundled-tesseract).
+
 On macOS you can also use the Homebrew tap:
 
 ```sh

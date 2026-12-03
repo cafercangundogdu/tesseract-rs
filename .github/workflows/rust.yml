@@ -107,7 +107,7 @@ jobs:
         # No restore-keys on purpose: a prefix match would bring back
         # libraries compiled by an older build.rs, and the build would reuse
         # them instead of testing the current flags.
-        key: ${{ runner.os }}-tesseract-artifacts-${{ hashFiles('build.rs', 'Cargo.toml') }}
+        key: ${{ runner.os }}-tesseract-artifacts-${{ hashFiles('build.rs', 'build/static-gomp.cmake', 'Cargo.toml') }}
     
     - name: Setup MSVC environment (Windows)
       if: matrix.os == 'windows-latest'
@@ -151,6 +151,62 @@ jobs:
       if: matrix.os == 'windows-latest'
       shell: pwsh
       run: .github/scripts/check-msvc-runtime.ps1 -Expect dynamic
+
+    - name: Test OpenMP recognition and runtime linkage (Windows x64)
+      if: matrix.os == 'windows-latest'
+      shell: pwsh
+      run: |
+        cargo build --locked -p tesseract-rs-cli --features openmp
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $imports = dumpbin /nologo /dependents target/debug/tesseract-rs.exe
+        $imports | Write-Host
+        if ($LASTEXITCODE -ne 0 -or -not ($imports -match '^\s*libomp140\.x86_64\.dll\s*$')) {
+          throw 'Expected an import of libomp140.x86_64.dll.'
+        }
+        $runtime = Get-ChildItem -LiteralPath (Join-Path $env:VCToolsRedistDir 'debug_nonredist\x64') `
+          -Recurse -File -Filter libomp140.x86_64.dll | Select-Object -First 1
+        if (-not $runtime) { throw 'The MSVC toolset did not provide libomp140.x86_64.dll.' }
+        $env:PATH = "$($runtime.DirectoryName);$env:PATH"
+        cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+
+    - name: Test OpenMP recognition and runtime linkage
+      if: matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest'
+      shell: bash
+      env:
+        RUSTC_WRAPPER: ""
+      run: |
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          brew install libomp
+          export OpenMP_ROOT="$(brew --prefix libomp)"
+          export DYLD_FALLBACK_LIBRARY_PATH="$OpenMP_ROOT/lib"
+        else
+          export CC=gcc CXX=g++
+        fi
+        cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+        cargo build --locked -p tesseract-rs-cli --features openmp
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          otool -L target/debug/tesseract-rs | tee "$RUNNER_TEMP/openmp-libs.txt"
+          grep -F 'libomp.dylib' "$RUNNER_TEMP/openmp-libs.txt"
+        else
+          ldd target/debug/tesseract-rs | tee "$RUNNER_TEMP/openmp-libs.txt"
+          grep -F 'libgomp.so' "$RUNNER_TEMP/openmp-libs.txt"
+        fi
+
+    - name: Test static GNU OpenMP recognition and runtime linkage
+      if: matrix.os == 'ubuntu-latest'
+      shell: bash
+      env:
+        CC: gcc
+        CXX: g++
+      run: |
+        cargo test --locked --features gomp-static --test integration_test test_digit_recognition -- --exact
+        cargo build --locked -p tesseract-rs-cli --features gomp-static
+        readelf -d target/debug/tesseract-rs > "$RUNNER_TEMP/gomp-static-libs.txt"
+        if grep -F 'libgomp.so' "$RUNNER_TEMP/gomp-static-libs.txt"; then
+          echo 'The CLI still depends on shared libgomp.'
+          exit 1
+        fi
+        nm --defined-only target/debug/tesseract-rs | grep -w GOMP_parallel
     
   # MSVC with the static C runtime (`-C target-feature=+crt-static`).
   # Unlike the Windows build above, this job does not load the MSVC developer
@@ -272,6 +328,13 @@ jobs:
           rustc --version
           cargo test --verbose
 
+          # The FreeBSD base system provides Clang and libomp on amd64.
+          export CC=/usr/bin/clang CXX=/usr/bin/clang++
+          cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+          cargo build --locked -p tesseract-rs-cli --features openmp
+          openmp_libs=$(ldd target/debug/tesseract-rs)
+          printf '%s\n' "$openmp_libs" | grep -E 'libomp\.so(\.[0-9]+)*[[:space:]]+=>[[:space:]]+/'
+
   # clang with libc++ on Linux, chosen through the environment.
   clang-libcxx:
     runs-on: ubuntu-latest
@@ -290,7 +353,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake clang libc++-dev libc++abi-dev
+        sudo apt-get install -y cmake clang libc++-dev libc++abi-dev libomp-dev
 
     - name: Run tests
       run: cargo test --verbose
@@ -305,6 +368,24 @@ jobs:
         if grep -F 'libstdc++' "$RUNNER_TEMP/ldd.txt"; then
           exit 1
         fi
+
+    - name: Test Clang OpenMP recognition after a native cache restore
+      shell: bash
+      run: |
+        cargo test --locked --features openmp --test integration_test test_digit_recognition -- --exact
+        # Drop the live CMake tree while retaining the shared native archive.
+        cargo clean -p tesseract-rs
+        log="$RUNNER_TEMP/openmp-cache-hit.log"
+        if ! cargo test --locked --features openmp --test integration_test -vv test_digit_recognition -- --exact >"$log" 2>&1 ||
+           ! grep -F 'Using cached tesseract library' "$log"; then
+          tail -n 100 "$log"
+          exit 1
+        fi
+        test -z "$(find target/debug/build -path '*/out/tesseract/build/CMakeCache.txt' -print -quit)"
+        binary=$(find target/debug -type f -executable -name 'integration_test-*' ! -name '*.*' -print -quit)
+        test -n "$binary"
+        ldd "$binary" | tee "$RUNNER_TEMP/openmp-libs.txt"
+        grep -F 'libomp.so' "$RUNNER_TEMP/openmp-libs.txt"
 
   # Another architecture: the target has to reach the C and C++ builds.
   cross-aarch64:
@@ -490,6 +571,21 @@ jobs:
       run: |
         cargo build --target aarch64-pc-windows-msvc --verbose
         cargo build --target aarch64-pc-windows-msvc -p tesseract-rs-cli --verbose
+
+    - name: Cross-build the CLI with OpenMP
+      run: cargo build --locked --target aarch64-pc-windows-msvc -p tesseract-rs-cli --features openmp
+
+    - name: Set up dumpbin
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Check OpenMP linkage (Windows ARM64)
+      shell: pwsh
+      run: |
+        $imports = dumpbin /nologo /dependents target/aarch64-pc-windows-msvc/debug/tesseract-rs.exe
+        $imports | Write-Host
+        if ($LASTEXITCODE -ne 0 -or -not ($imports -match '^\s*libomp140\.aarch64\.dll\s*$')) {
+          throw 'Expected an import of libomp140.aarch64.dll.'
+        }
 
   # use-system-tesseract on MSVC, with Tesseract from the vcpkg of the runner
   # image. The build script picks the triplet from the C runtime: static-md by

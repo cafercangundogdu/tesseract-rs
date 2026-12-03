@@ -18,6 +18,8 @@ image = "0.25.10"
 default = ["bundled"]
 # Compile the bundled Tesseract/Leptonica sources (requires internet + cmake).
 bundled = ["tesseract-rs/build-tesseract"]
+openmp = ["tesseract-rs/openmp"]
+gomp-static = ["tesseract-rs/gomp-static"]
 # Link against a system-installed Tesseract (e.g. `brew install tesseract`).
 use-system-tesseract = ["tesseract-rs/use-system-tesseract"]
 
