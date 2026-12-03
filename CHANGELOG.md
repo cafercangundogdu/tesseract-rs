@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-03
+
+### Added
+- The feature `openmp` compiles the bundled Tesseract with OpenMP, so that
+  recognition runs on several threads. It is off by default. It costs more
+  CPU time and is not faster on every machine: on an Apple M2 one page took
+  1.6 s without it and 2.6 s with it. The build stops when CMake finds no
+  OpenMP for the compiler, and the README lists what the build and the
+  program need on each platform (#58, #89).
+- The feature `gomp-static` is `openmp` with GCC's runtime linked statically.
+  It needs Linux and GCC (#58).
+- `tesseract-rs-cli` 0.2.1 has both features (#58).
+
+### Changed
+- sha2 is required in version 0.11.3 or later, because 0.11.2 was yanked
+  (#87).
+
+### Contributors
+- The OpenMP features are by [@Waquo](https://github.com/Waquo) (#58).
+
 ## [0.6.0] - 2026-12-01
 
 ### BREAKING CHANGES

@@ -1566,9 +1566,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -2393,7 +2393,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "tesseract-rs"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "cc",
  "cmake",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "tesseract-rs-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "image",
  "tesseract-rs",

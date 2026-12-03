@@ -34,7 +34,8 @@ unsafe impl Sync for TesseractAPI {}
 /// that take it for the first time at the same moment can both get it. Then
 /// `fopen()` hands the same `FILE` to both. Tesseract reads traineddata with
 /// `fopen()`, so of two threads that called `init()` at once, one could fail
-/// with `InitError` although the file was there.
+/// with `InitError` although the file was there. Reported as FreeBSD bug
+/// 301407: <https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=301407>.
 ///
 /// The `FILE` is opened and closed on a thread of its own because libc leaves
 /// the lock alone until the process has started a thread.
