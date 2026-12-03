@@ -107,7 +107,7 @@ jobs:
         # No restore-keys on purpose: a prefix match would bring back
         # libraries compiled by an older build.rs, and the build would reuse
         # them instead of testing the current flags.
-        key: ${{ runner.os }}-tesseract-artifacts-${{ hashFiles('build.rs', 'Cargo.toml') }}
+        key: ${{ runner.os }}-tesseract-artifacts-${{ hashFiles('build.rs', 'build/static-gomp.cmake', 'Cargo.toml') }}
     
     - name: Setup MSVC environment (Windows)
       if: matrix.os == 'windows-latest'
